@@ -16,6 +16,21 @@ if [ ! -x "bundle/medlink_connect" ]; then
     exit 1
 fi
 
+if command -v ldd >/dev/null 2>&1; then
+    MISSING_LIBS="$(ldd bundle/medlink_connect 2>/dev/null | awk '/not found/ {print $1}' | sort -u || true)"
+    if [ -n "$MISSING_LIBS" ]; then
+        echo "AVISO: faltan bibliotecas del sistema necesarias para arrancar:"
+        echo "$MISSING_LIBS" | sed 's/^/  - /'
+        case "$MISSING_LIBS" in
+            *libfreerdp3*|*libwinpr3*)
+                echo "  Instálalas con: sudo apt install libfreerdp3-3 libwinpr3-3"
+                ;;
+        esac
+        echo "  La aplicación puede arrancar sin RDP embebido, pero conviene completar la instalación."
+        echo ""
+    fi
+fi
+
 CURRENT_USER="$(id -un)"
 TARGET_USER="$CURRENT_USER"
 TARGET_HOME="$HOME"

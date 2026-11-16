@@ -26,6 +26,14 @@ ALTERNATIVA DEBIAN/UBUNTU:
 
 NOTAS:
 
+- El cliente RDP embebido (FreeRDP) requiere libfreerdp3-3 y libwinpr3-3.
+  El .deb las declara como dependencias; en el paquete portable verifica con
+  "ldd bundle/medlink_connect" y, si faltan, instálalas con:
+    sudo apt install libfreerdp3-3 libwinpr3-3
+  Sin ellas la app arranca y usa el cliente RDP externo.
+- La primera vez que abras la app, si no hay un cliente RDP instalado,
+  solicitará tu contraseña (polkit/pkexec) e instalará Remmina automáticamente.
+  Si prefieres hacerlo manualmente: sudo apt install remmina remmina-plugin-rdp.
 - Las rutas del túnel dividido requieren sudo/polkit; la app lo solicita
   cuando hace falta.
 - El Wi-Fi usa NetworkManager (nmcli). Requiere NetworkManager activo y un

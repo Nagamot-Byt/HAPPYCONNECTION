@@ -67,7 +67,16 @@ En Windows la app genera perfiles Wi-Fi WPA2-PSK. En Linux usa NetworkManager (`
 
 - NetworkManager activo con `nmcli` disponible para escanear y conectar Wi-Fi
 - `sudo`/polkit para configurar las rutas del túnel dividido
-- Cliente RDP compatible con `rdp://` (Remmina, FreeRDP o similar)
+- Cliente RDP compatible con `rdp://` (Remmina, FreeRDP o similar) para el
+  modo externo
+- Para compilar el **cliente RDP embebido** se necesitan las cabeceras de
+  FreeRDP 3: `freerdp3-dev`, `libwinpr3-dev` y `libfreerdp-client3-3`
+  (portapapeles). Para comprobar la integración sin root ni instalar nada:
+  `./scripts/verify_freerdp_build.sh`. En tiempo de ejecución el
+  paquete `.deb` declara `libfreerdp3-3` y `libwinpr3-3`. El empaquetado
+  (`scripts/build_linux.sh`) exige esas cabeceras y falla con instrucciones si
+  faltan; para generar a propósito un paquete que use el cliente externo,
+  ejecuta `MEDLINK_ALLOW_EXTERNAL_RDP=1 ./scripts/build_linux.sh`.
 
 ## Descargas
 
@@ -142,10 +151,18 @@ dart format .
 # Integración con plugins nativos (Linux/Windows/macOS)
 flutter test integration_test/app_integration_test.dart -d linux
 
+# Smoke test nativo del motor RDP embebido (requiere freerdp3-dev/libwinpr3-dev)
+flutter build linux --release
+ctest --test-dir build/linux/x64/release --output-on-failure
+
 # Pruebas opt-in contra red hospitalaria real
 flutter test integration_test/live_network_test.dart -d <device> \
   --dart-define=RDP_TEST_HOST=10.0.0.10 \
   --dart-define=RDP_TEST_PORT=3389
+
+# Catálogo de servidores para otro hospital (los HUV son el valor por defecto)
+flutter build linux \
+  --dart-define=MEDLINK_SERVER_PRESETS='[{"id":"sede","label":"Sede norte","host":"rdp.sede.huv","port":3389}]'
 ```
 
 ## Licencia

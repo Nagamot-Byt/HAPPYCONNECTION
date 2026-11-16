@@ -6,6 +6,33 @@ Todas las versiones relevantes de MedLink Connect.
 
 ### Añadido
 
+- Cliente RDP embebido para Linux basado en FreeRDP 3 y una textura de
+  Flutter (`com.medlinkconnect/rdp_session`): sesión independiente por
+  conexión, entrada de ratón/teclado, escalado nativo del frame y detección
+  en tiempo de ejecución de la capacidad del motor. Si el binario se compiló
+  sin FreeRDP, la app avisa y usa el cliente externo.
+- Portapapeles de texto entre el escritorio local y la sesión RDP embebida
+  mediante el canal `cliprdr` de FreeRDP: el texto copiado en remoto llega al
+  portapapeles local y los cambios locales se anuncian al servidor (sondeo de
+  2 s, solo texto).
+- Atajos de teclado por posición física (USB HID → PS/2 set 1), de modo que
+  Ctrl+C, Ctrl+V o Alt+Tab funcionan en teclados no-US; el texto normal sigue
+  enviándose como Unicode para respetar la distribución remota.
+- Opción de aceptar certificados no confiables por sesión (desactivada por
+  defecto) y mensajes localizados para el motor no disponible.
+- `scripts/verify_freerdp_build.sh`: compila y ejecuta el motor contra las
+  bibliotecas reales de FreeRDP 3 sin instalar paquetes ni usar root.
+- Opción CMake `MEDLINK_REQUIRE_FREERDP`, conectada a la variable de entorno
+  del mismo nombre: `scripts/build_linux.sh` la activa por defecto, de modo
+  que un empaquetado sin `freerdp3-dev`/`libwinpr3-dev` falla con instrucciones
+  en vez de distribuir un binario que siempre cae al cliente externo. Para
+  permitir ese modo se usa `MEDLINK_ALLOW_EXTERNAL_RDP=1`.
+- El `.deb` declara `libfreerdp3-3` y `libwinpr3-3` cuando el binario enlaza
+  FreeRDP, recomienda `freerdp3-x11` y el CI instala las cabeceras.
+- Instalación del cliente externo en segundo plano con timeout, sin bloquear
+  el hilo de UI, y aviso `ldd` en el instalador portable.
+- Pruebas de `DefaultRdpSession` y de la pantalla de sesión RDP, además de la
+  rama embebida del workflow y la detección de capacidad en `HomeController`.
 - Pruebas de integración con `integration_test`:
   - arranque real de la app con los plugins nativos registrados;
   - conexión TCP real contra un socket local mediante el canal de diagnóstico;
@@ -21,7 +48,13 @@ Todas las versiones relevantes de MedLink Connect.
 - Job `build-android` en CI (Java 17 + Flutter 3.27.4) que compila
   `flutter build apk --release` y publica el APK como artefacto, para validar
   Android en cada push/PR sin depender de un SDK local.
-- Suite ampliada a 249 pruebas: cubre el arranque `main()`, el flujo completo
+- CI: job `build-linux` con `MEDLINK_REQUIRE_FREERDP=1` que compila el motor
+  embebido y ejecuta el smoke test nativo con `ctest`; job `macos` que compila
+  y empaqueta el `.app`; los workflows se disparan también en ramas
+  `build/**`, `feat/**` y `fix/**`, no solo en `master`/`main`.
+- Test nativo `rdp_engine_smoke_test` (CTest) que arranca el motor contra un
+  puerto local cerrado y verifica el ciclo de estados y que `Stop()` no cuelga.
+- Suite ampliada a 296 pruebas: cubre el arranque `main()`, el flujo completo
   de pasos del workflow, el diálogo de restablecer ajustes, fallos de
   DNS/ICMP/TCP con causa, selección de servidor con error, cliente/manejador
   RDP ausente, Wi-Fi que nunca confirma, fallback de gateway y
@@ -59,6 +92,62 @@ Todas las versiones relevantes de MedLink Connect.
 
 ### Corregido
 
+- Cuelgues de conexión (auditoría 2026-11-15): toda operación de plataforma
+  pasa por `ConnectionAttempt`, con presupuesto global de 75 s y cancelación
+  explícita. Las rutas usan `run_privileged_timeout` (30 s) y el código 124 se
+  reporta como «tiempo máximo excedido» en vez de dejar la UI esperando. Hay
+  botón **Cancelar** durante el intento y el túnel se revierte al cancelar.
+- La auto-selección de servidor ya no sustituye el host por el primer preset
+  cuando ninguno responde: conserva el host actual y avisa, en lugar de
+  garantizar un timeout posterior.
+- La sesión embebida distingue fallos transitorios de un motor ausente: un
+  fallo al crear la sesión ya no deshabilita el botón para siempre, se puede
+  reintentar y aparece «Abrir con cliente externo» (Remmina/xfreerdp).
+- La reconexión automática comprueba antes que el host siga siendo alcanzable
+  por TCP; si la red cambió, lo dice en lugar de agotar reintentos a ciegas.
+- Cambiar el tamaño de la ventana solicita una nueva resolución remota
+  (reconexión con debounce), en vez de estirar la imagen con filtro
+  nearest-neighbour.
+- Ciclo de vida del motor nativo: los callbacks idle de frames ya no capturan
+  el plugin (posible use-after-free al cerrar o hacer hot restart), las
+  texturas se desregistran al destruir, los frames se limitan a ~30 fps y
+  `Stop()` espera como máximo 2 s antes de abandonar el hilo de forma segura.
+- El pipeline de frames usa una conversión vectorizada (palabra de 32 bits en
+  vez de bucle por byte) y el escalado copia píxeles completos.
+- Confirmación Wi-Fi unificada entre «Conectar Wi-Fi» y «Conectar y abrir RDP»
+  (dos lecturas estables, mismo backoff) y caché de diagnóstico de 30 s para
+  no sondear dos veces la misma red.
+- El cliente externo ya no se instala con `apt-get`/root durante el arranque:
+  solo se instala cuando el usuario pide conectar o abre el fallback externo.
+- El rollback del túnel verifica que no queden rutas activas y las muestra con
+  una advertencia si el `ip route del` no las retiró todas.
+- `_cidrCovers` ya no considera que una ruta `/0` cubre cualquier destino.
+- Catálogo de presets configurable por despliegue con
+  `--dart-define=MEDLINK_SERVER_PRESETS='[...]'`, manteniendo el catálogo HUV
+  como valor por defecto.
+- Certificados RDP: el motor registra `VerifyCertificateEx` y reporta estado
+  `certificate` con la huella del servidor. La app pide confirmación explícita,
+  recuerda la huella aceptada por `host:puerto` y la reutiliza, en lugar de
+  fallar con un error TLS genérico. La contraseña nunca se persiste.
+- La sesión embebida se abre a la resolución física de la ventana (× ratio de
+  píxeles) y se dibuja con filtro nearest-neighbour, así que el escritorio
+  remoto deja de verse ampliado y borroso en pantallas HiDPI.
+- Si la conexión se corta sola, la pantalla reconecta hasta 3 veces con espera
+  exponencial (1 s, 2 s, 4 s) reutilizando las credenciales en memoria; una
+  desconexión manual cancela los reintentos.
+- La pantalla de sesión usa el `RdpSession` registrado en el contenedor de
+  dependencias y libera solo la sesión nativa que abrió, sin cerrar la
+  instancia compartida.
+- El plugin `com.medlinkconnect/rdp_session` libera motores, texturas y canal
+  al destruirse, en vez de quedar reservado tras un hot restart.
+- El paquete `.deb` declara `libgtk-3-0t64 | libgtk-3-0`, porque en Ubuntu
+  24.04 el paquete GTK se renombró con el prefijo `t64`.
+- En Linux, el registro automático del manejador `rdp://` reconoce también el
+  binario `xfreerdp3` (nombre que usa Debian/Ubuntu para FreeRDP 3), no solo
+  `xfreerdp`; antes el modo externo fallaba aunque FreeRDP estuviera instalado.
+- `DefaultRdpSession` mantiene una suscripción y un recurso nativo por sesión:
+  antes la segunda sesión cancelaba la suscripción de la primera y `dispose()`
+  solo destruía la última, lo que rompía las conexiones múltiples.
 - La auto-selección del mejor servidor ahora ocurre después de instalar el
   túnel dividido: se pre-enrutan las rutas `/32` de todos los presets
   candidatos y, tras elegir, se aseguran las rutas del host final antes de
@@ -135,15 +224,20 @@ Todas las versiones relevantes de MedLink Connect.
 ### Verificación
 
 - `flutter analyze lib test integration_test`: sin incidencias.
-- `flutter test`: 249 pruebas correctas (unitarias y de widget) con Flutter
-  3.27.4 / Dart 3.6.2.
+- `flutter test --coverage`: 301 pruebas correctas (unitarias y de widget) con
+  Flutter 3.27.4 / Dart 3.6.2.
 - Cobertura de líneas (alcance `lib`, convención de auditorías previas):
-  97,64 % (1900/1946) tras el bloque de verificación y 97,69 % (1949/1995)
-  tras el refactor ARQ-01; el 99,18 % (5564/5610) citado en el addendum
-  anterior usaba un alcance no reproducible bajo esta convención y se retira.
-- Suites: `HomeController` (82), widgets de UI (25),
-  `DefaultRouteManager` (21), `DefaultRdpLauncher` (15) y `DefaultWifiManager`
-  (11) con los canales nativos mockeados vía `TestDefaultBinaryMessengerBinding`.
+  93,79 % (2627/2801) con el cliente embebido y el nuevo flujo cancelable
+  incluidos. La cobertura baja respecto a 95,83 % porque las ramas nuevas de
+  cancelación, fallback externo y reconexión no se ejercitan todas.
+- `flutter build linux --debug`: correcto; compila el plugin de sesión, rutas y
+  la rama del motor sin FreeRDP (este equipo no tiene `freerdp3-dev`).
+- Suites:  `HomeController` (87), `RdpSessionScreen` (15), `DefaultRdpSession`
+  (24), workflow (43), widgets de UI (25), `DefaultRouteManager` (21),
+  `DefaultRdpLauncher` (15) y `DefaultWifiManager` (11) con los canales
+  nativos mockeados vía `TestDefaultBinaryMessengerBinding`; además, la
+  navegación de `HomeScreen` a la sesión embebida y la liberación del túnel al
+  cerrarla.
 - `flutter test integration_test/app_integration_test.dart -d linux`: 3
   pruebas correctas (arranque, TCP local y lectura de rutas) y 1 opt-in
   omitida sin variables de red hospitalaria.

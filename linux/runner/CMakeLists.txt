@@ -13,6 +13,8 @@ add_executable(${BINARY_NAME}
   "process_utils.cc"
   "route_manager_plugin.cc"
   "rdp_launcher_plugin.cc"
+  "rdp_engine.cc"
+  "rdp_session_plugin.cc"
   "network_diagnostics_plugin.cc"
   "wifi_manager_plugin.cc"
   "${FLUTTER_MANAGED_DIR}/generated_plugin_registrant.cc"
@@ -29,4 +31,54 @@ add_definitions(-DAPPLICATION_ID="${APPLICATION_ID}")
 target_link_libraries(${BINARY_NAME} PRIVATE flutter)
 target_link_libraries(${BINARY_NAME} PRIVATE PkgConfig::GTK)
 
+# Optional embedded FreeRDP backend. When the development packages are not
+# installed the app still builds and the embedded session reports an error.
+# Pass -DMEDLINK_REQUIRE_FREERDP=ON to make packaging builds fail instead.
+option(MEDLINK_REQUIRE_FREERDP "Fail the build when FreeRDP is missing" OFF)
+# `flutter build linux` does not forward -D flags, so the packaging scripts
+# configure this through the environment. Without it the option was dead code
+# and a release bundle could ship without the embedded engine while still
+# claiming to be an embedded build.
+if(DEFINED ENV{MEDLINK_REQUIRE_FREERDP}
+   AND NOT "$ENV{MEDLINK_REQUIRE_FREERDP}" STREQUAL "")
+  if("$ENV{MEDLINK_REQUIRE_FREERDP}" MATCHES "^(1|ON|on|true|TRUE|yes|YES)$")
+    set(MEDLINK_REQUIRE_FREERDP ON CACHE BOOL "" FORCE)
+    message(STATUS "MEDLINK_REQUIRE_FREERDP=ON (from environment)")
+  endif()
+endif()
+pkg_check_modules(FREERDP3 IMPORTED_TARGET freerdp3)
+pkg_check_modules(WINPR3 IMPORTED_TARGET winpr3)
+# The client library provides freerdp_client_load_channels() and
+# freerdp_client_add_static_channel(), used to enable the cliprdr channel.
+pkg_check_modules(FREERDP_CLIENT3 IMPORTED_TARGET freerdp-client3)
+if(FREERDP3_FOUND AND WINPR3_FOUND AND FREERDP_CLIENT3_FOUND)
+  message(STATUS "Embedded RDP enabled (FreeRDP ${FREERDP3_VERSION})")
+  target_compile_definitions(${BINARY_NAME} PRIVATE MEDLINK_HAVE_FREERDP=1)
+  target_link_libraries(${BINARY_NAME} PRIVATE PkgConfig::FREERDP3
+    PkgConfig::FREERDP_CLIENT3 PkgConfig::WINPR3)
+elseif(MEDLINK_REQUIRE_FREERDP)
+  message(FATAL_ERROR "MEDLINK_REQUIRE_FREERDP=ON but freerdp3/winpr3/freerdp-client3 development packages were not found")
+else()
+  message(STATUS "Embedded RDP disabled: freerdp3/winpr3 development packages not found")
+endif()
+
 target_include_directories(${BINARY_NAME} PRIVATE "${CMAKE_SOURCE_DIR}")
+
+# Native smoke test for the embedded engine. It only needs a closed local port,
+# so it can run in CI without an RDP server (`ctest --test-dir build/linux/x64/release`).
+if(FREERDP3_FOUND AND WINPR3_FOUND AND FREERDP_CLIENT3_FOUND)
+  option(MEDLINK_BUILD_ENGINE_TESTS "Build the native RDP engine smoke test" ON)
+  if(MEDLINK_BUILD_ENGINE_TESTS)
+    enable_testing()
+    add_executable(rdp_engine_smoke_test
+      "rdp_engine_smoke_test.cc"
+      "rdp_engine.cc"
+    )
+    apply_standard_settings(rdp_engine_smoke_test)
+    target_include_directories(rdp_engine_smoke_test PRIVATE "${CMAKE_SOURCE_DIR}")
+    target_compile_definitions(rdp_engine_smoke_test PRIVATE MEDLINK_HAVE_FREERDP=1)
+    target_link_libraries(rdp_engine_smoke_test PRIVATE
+      PkgConfig::FREERDP3 PkgConfig::FREERDP_CLIENT3 PkgConfig::WINPR3 pthread)
+    add_test(NAME rdp_engine_smoke COMMAND rdp_engine_smoke_test)
+  endif()
+endif()

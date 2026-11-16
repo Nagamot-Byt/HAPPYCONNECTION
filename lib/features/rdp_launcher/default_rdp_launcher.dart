@@ -34,6 +34,21 @@ class DefaultRdpLauncher implements RdpLauncher {
   }
 
   @override
+  Future<bool> ensureRdpClientInstalled() async {
+    try {
+      final result =
+          await _channel.invokeMethod<bool>('ensureRdpClientInstalled');
+      return result ?? false;
+    } on MissingPluginException {
+      // Platforms without automatic installation resolve to the current
+      // availability instead of reporting a false failure.
+      return isRdpClientAvailable();
+    } on PlatformException {
+      return false;
+    }
+  }
+
+  @override
   Future<String> launchRdp({
     required String host,
     int port = 3389,

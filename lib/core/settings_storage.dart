@@ -146,6 +146,22 @@ class SettingsStorage {
     ]);
   }
 
+  // --- Trusted RDP certificates ---
+
+  /// Fingerprint the user accepted for `host:port`, or an empty string when
+  /// that endpoint was never trusted.
+  String trustedCertificateFingerprint(String endpoint) =>
+      prefs.getString('rdpTrustedFingerprint:$endpoint') ?? '';
+
+  Future<void> trustCertificateFingerprint(
+    String endpoint,
+    String fingerprint,
+  ) =>
+      prefs.setString('rdpTrustedFingerprint:$endpoint', fingerprint);
+
+  Future<void> forgetCertificateFingerprint(String endpoint) =>
+      prefs.remove('rdpTrustedFingerprint:$endpoint');
+
   // --- Sensitive (FlutterSecureStorage — encrypted) ---
 
   // Keep getters/setters so tests can stub them with mocktail.

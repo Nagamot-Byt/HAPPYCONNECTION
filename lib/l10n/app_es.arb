@@ -512,6 +512,17 @@
   "logRdpClientAvailable": "Cliente RDP disponible.",
   "logRdpClientUnavailable": "No se encontró un cliente RDP disponible.",
   "findingRdpClientUnavailable": "El sistema no reporta un cliente RDP disponible.",
+  "logRdpClientInstalling": "No se encontró un cliente RDP. Instalando automáticamente…",
+  "logRdpClientInstalled": "Cliente RDP instalado correctamente.",
+  "logRdpClientInstallFailed": "No se pudo instalar el cliente RDP automáticamente. Instálalo manualmente (Remmina o FreeRDP).",
+  "logRdpClientInstallError": "Error al instalar el cliente RDP: {error}",
+  "@logRdpClientInstallError": {
+    "placeholders": {
+      "error": {
+        "type": "String"
+      }
+    }
+  },
   "logRoutesPresent": "Las rutas del hospital ya están presentes.",
   "logRoutesMissing": "Faltan rutas del hospital: {routes}.",
   "@logRoutesMissing": {
@@ -815,5 +826,52 @@
         "type": "String"
       }
     }
-  }
+  },
+  "logEmbeddedSessionReady": "Sesión RDP embebida lista. Ingresa la contraseña para conectar.",
+  "rdpSessionTitle": "Escritorio remoto",
+  "rdpSessionPasswordLabel": "Contraseña RDP",
+  "rdpSessionPasswordHint": "Déjala vacía si el servidor no la requiere.",
+  "rdpSessionIgnoreCertificate": "Aceptar certificados no confiables",
+  "rdpSessionIgnoreCertificateHint": "Actívalo solo para servidores hospitalarios con certificados autofirmados.",
+  "rdpSessionConnect": "Conectar",
+  "rdpSessionReconnect": "Reconectar",
+  "rdpSessionDisconnect": "Desconectar",
+  "rdpSessionConnecting": "Conectando…",
+  "rdpSessionConnected": "Conectado",
+  "rdpSessionDisconnected": "Desconectado",
+  "rdpSessionFailed": "Error de conexión",
+  "rdpSessionNotAvailable": "El motor RDP embebido no está disponible. Instala freerdp3-dev y libwinpr3-dev y recompila la app.",
+  "rdpSessionCertificateRequired": "Certificado del servidor",
+  "rdpSessionCertificateBody": "El certificado del servidor no es de confianza para este equipo. Verifica la huella con el área de informática del hospital antes de aceptarla.",
+  "rdpSessionCertificateUnknown": "El servidor no informó una huella.",
+  "rdpSessionCertificateTrust": "Confiar y conectar",
+  "rdpSessionCertificateCancel": "Cancelar",
+  "rdpSessionReconnecting": "Reconectando automáticamente (intento {attempt} de 3)…",
+  "@rdpSessionReconnecting": {
+    "placeholders": {
+      "attempt": {"type": "int"}
+    }
+  },
+  "rdpSessionCreateTimeout": "El motor RDP tardó demasiado en crear la sesión. Inténtalo de nuevo.",
+  "rdpSessionNetworkLost": "Se perdió la conexión de red. Verifica la Wi-Fi y vuelve a conectar.",
+  "rdpSessionForgetCertificate": "Olvidar certificado de confianza",
+  "rdpSessionOpenExternal": "Abrir con cliente externo",
+  "rdpSessionExternalUnavailable": "No hay un cliente RDP externo disponible en este equipo.",
+  "logNoServerRespondedAny": "Ningún servidor del catálogo respondió; se conserva el servidor actual.",
+  "logDiagnosisCached": "Diagnóstico reciente reutilizado: {label}.",
+  "@logDiagnosisCached": {
+    "placeholders": {
+      "label": {"type": "String"}
+    }
+  },
+  "logConnectionCancelling": "Cancelando la conexión…",
+  "logConnectionCancelled": "Conexión cancelada.",
+  "logWorkflowRollbackLeftRoutes": "Quedaron rutas activas tras el rollback: {routes}. Revísalas antes de volver a conectar.",
+  "@logWorkflowRollbackLeftRoutes": {
+    "placeholders": {
+      "routes": {"type": "String"}
+    }
+  },
+  "guidanceCancelledTitle": "Conexión cancelada",
+  "guidanceCancelledBullet": "No se modificó la configuración de red del equipo."
 }

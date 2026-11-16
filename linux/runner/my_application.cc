@@ -8,6 +8,7 @@
 #include "flutter/generated_plugin_registrant.h"
 #include "network_diagnostics_plugin.h"
 #include "rdp_launcher_plugin.h"
+#include "rdp_session_plugin.h"
 #include "route_manager_plugin.h"
 #include "wifi_manager_plugin.h"
 
@@ -69,6 +70,9 @@ static void my_application_activate(GApplication* application) {
   rdp_launcher_plugin_register_with_registrar(
       fl_plugin_registry_get_registrar_for_plugin(registry,
                                                   "MedLinkRdpLauncher"));
+  rdp_session_plugin_register_with_registrar(
+      fl_plugin_registry_get_registrar_for_plugin(registry,
+                                                  "MedLinkRdpSession"));
   network_diagnostics_plugin_register_with_registrar(
       fl_plugin_registry_get_registrar_for_plugin(
           registry, "MedLinkNetworkDiagnostics"));

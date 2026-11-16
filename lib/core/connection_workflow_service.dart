@@ -7,8 +7,11 @@ import 'package:medlink_connect/core/route_manager.dart';
 import 'package:medlink_connect/core/wifi_manager.dart';
 import 'package:medlink_connect/core/network_diagnostics.dart';
 import 'package:medlink_connect/core/rdp_launcher.dart';
+import 'package:medlink_connect/core/rdp_session.dart';
 import 'package:medlink_connect/core/exceptions.dart';
+import 'package:medlink_connect/core/connection_attempt.dart';
 import 'package:medlink_connect/core/input_sanitizer.dart';
+import 'package:medlink_connect/core/wifi_confirmation.dart';
 import 'package:flutter_gen/gen_l10n/app_localizations.dart';
 import 'package:medlink_connect/features/ui/home_controller.dart'
     show ConnectionStep;
@@ -18,6 +21,7 @@ class WorkflowState {
   final String logMessage;
   final bool isError;
   final bool isFinished;
+  final bool isCancelled;
   final MedLinkErrorType? errorType;
 
   const WorkflowState({
@@ -25,6 +29,7 @@ class WorkflowState {
     required this.logMessage,
     this.isError = false,
     this.isFinished = false,
+    this.isCancelled = false,
     this.errorType,
   });
 }
@@ -51,6 +56,10 @@ bool _cidrCovers(String cidr, String address) {
   final addressParts = address.split('/');
   final cidrPrefix =
       int.tryParse(cidrParts.length > 1 ? cidrParts[1] : '32') ?? 32;
+  // A /0 route covers everything, which would suppress every missing-route
+  // check. Treat it as not covering so the caller installs the real host
+  // route; the native layer rejects /0 anyway.
+  if (cidrPrefix <= 0) return false;
   final addressPrefix =
       int.tryParse(addressParts.length > 1 ? addressParts[1] : '32') ?? 32;
   if (cidrPrefix > addressPrefix) return false;
@@ -220,8 +229,11 @@ class ConnectionWorkflowService {
     required String iface,
     required int resolvedPort,
     List<String> candidateHosts = const [],
+    bool useEmbeddedSession = false,
+    Future<String> Function(RdpSessionRequest request)? embeddedSessionHandler,
     String rdpProfile = 'adaptive',
     String? wifiPassword,
+    ConnectionAttempt? attempt,
     Future<void> Function(
       List<String> subnets,
       String gateway,
@@ -233,6 +245,19 @@ class ConnectionWorkflowService {
   }) async* {
     var splitTunnelEnabledThisAttempt = false;
     var splitTunnelSetupAttempted = false;
+    var routedSubnets = <String>[];
+    // Kept outside the try so a rollback can verify the routes against the
+    // same gateway/interface the tunnel was installed on.
+    var rollbackGateway = gateway.trim();
+    var rollbackIface = iface.trim();
+
+    // Every platform call goes through the attempt budget and cancellation
+    // token, so a hung pkexec/polkit dialog or an unresponsive DNS server can
+    // never leave the UI waiting forever.
+    final activeAttempt = attempt ?? ConnectionAttempt();
+    Future<T> guard<T>(Future<T> operation, {Duration? timeout}) =>
+        activeAttempt.guard(operation, timeout: timeout);
+    Future<void> pause(Duration duration) => activeAttempt.delay(duration);
 
     yield WorkflowState(
       step: ConnectionStep.diagnostics,
@@ -304,42 +329,32 @@ class ConnectionWorkflowService {
               step: ConnectionStep.diagnostics,
               logMessage: _t.logWorkflowStepWifi,
             );
-            final connectResult = await wifiManager!.connect(
-              ssid: sanitizedSsid,
-              password: wifiPassword != null && wifiPassword.isNotEmpty
-                  ? wifiPassword
-                  : null,
+            final connectResult = await guard(
+              wifiManager!.connect(
+                ssid: sanitizedSsid,
+                password: wifiPassword != null && wifiPassword.isNotEmpty
+                    ? wifiPassword
+                    : null,
+              ),
+              timeout: const Duration(seconds: 45),
             );
 
-            var confirmed = false;
-            for (var i = 0; i < 10; i++) {
-              await Future<void>.delayed(const Duration(seconds: 1));
-              try {
-                final info = await wifiManager!.getCurrentConnectionInfo();
-                if (info.ssid != targetSsid) continue;
-                final g = info.gateway.trim();
-                final inf = info.interfaceName.trim();
-                if (_requiresNetworkConfig && (g.isEmpty || inf.isEmpty)) {
-                  continue;
+            // Same confirmation policy as "Conectar Wi-Fi": two stable reads
+            // with the shared backoff, instead of a single optimistic match.
+            final confirmation = await waitForWifiAssociation(
+              read: () async {
+                try {
+                  return await wifiManager!.getCurrentConnectionInfo();
+                } catch (_) {
+                  return null;
                 }
-                currentGateway = g;
-                currentIface = inf;
-                confirmed = true;
-                yield WorkflowState(
-                  step: ConnectionStep.diagnostics,
-                  logMessage: _t.logWorkflowWifiConnected(
-                    targetSsid,
-                    currentGateway,
-                    currentIface,
-                  ),
-                );
-                break;
-              } catch (_) {
-                // Reintentar hasta confirmar la red objetivo.
-              }
-            }
+              },
+              ssid: targetSsid,
+              requireNetworkDetails: _requiresNetworkConfig,
+              attempt: activeAttempt,
+            );
 
-            if (!confirmed) {
+            if (confirmation == null) {
               final detail = connectResult.trim();
               throw WifiConnectionException(
                 detail.isEmpty
@@ -347,6 +362,17 @@ class ConnectionWorkflowService {
                     : _t.logWifiNotConfirmedWithResponse(targetSsid, detail),
               );
             }
+
+            currentGateway = confirmation.info.gateway.trim();
+            currentIface = confirmation.info.interfaceName.trim();
+            yield WorkflowState(
+              step: ConnectionStep.diagnostics,
+              logMessage: _t.logWorkflowWifiConnected(
+                targetSsid,
+                currentGateway,
+                currentIface,
+              ),
+            );
           }
         } on MissingPluginException {
           yield WorkflowState(
@@ -360,7 +386,10 @@ class ConnectionWorkflowService {
           try {
             final knownIface =
                 currentIface.isNotEmpty ? currentIface : sanitizedIface;
-            final info = await routeManager.getPrimaryDefaultRouteInfo();
+            final info = await guard(
+              routeManager.getPrimaryDefaultRouteInfo(),
+              timeout: const Duration(seconds: 10),
+            );
             final g = (info['gateway'] ?? '').trim();
             final inf = (info['interfaceName'] ?? '').trim();
             final sameInterface = knownIface.isEmpty ||
@@ -383,6 +412,9 @@ class ConnectionWorkflowService {
         currentGateway = sanitizedGateway;
         currentIface = sanitizedIface;
       }
+
+      rollbackGateway = currentGateway;
+      rollbackIface = currentIface;
 
       yield WorkflowState(
         step: ConnectionStep.splitTunnel,
@@ -418,11 +450,14 @@ class ConnectionWorkflowService {
       if (effectiveSubnets.isEmpty &&
           _requiresNetworkConfig &&
           hostsToRoute.isNotEmpty) {
-        final resolved = await Future.wait(
-          hostsToRoute.map(
-            (candidate) =>
-                _resolveHostSubnets(candidate, gateway: currentGateway),
+        final resolved = await guard(
+          Future.wait(
+            hostsToRoute.map(
+              (candidate) =>
+                  _resolveHostSubnets(candidate, gateway: currentGateway),
+            ),
           ),
+          timeout: const Duration(seconds: 15),
         );
         final autoSubnets = <String>{};
         for (final subnets in resolved) {
@@ -479,15 +514,19 @@ class ConnectionWorkflowService {
 
         try {
           splitTunnelSetupAttempted = true;
-          final splitMsg = await routeManager.enableSplitTunnel(
-            hospitalSubnets: effectiveSubnets,
-            gateway: currentGateway,
-            interfaceName: currentIface,
+          final splitMsg = await guard(
+            routeManager.enableSplitTunnel(
+              hospitalSubnets: effectiveSubnets,
+              gateway: currentGateway,
+              interfaceName: currentIface,
+            ),
+            timeout: const Duration(seconds: 45),
           );
 
           yield WorkflowState(
               step: ConnectionStep.splitTunnel, logMessage: splitMsg);
           splitTunnelEnabledThisAttempt = true;
+          routedSubnets = [...effectiveSubnets];
 
           if (onSplitTunnelEnabled != null) {
             try {
@@ -501,11 +540,14 @@ class ConnectionWorkflowService {
             }
           }
 
-          await Future<void>.delayed(const Duration(milliseconds: 600));
-          final missingRoutes = await routeManager.verifyRoutes(
-            hospitalSubnets: effectiveSubnets,
-            gateway: currentGateway,
-            interfaceName: currentIface,
+          await pause(const Duration(milliseconds: 600));
+          final missingRoutes = await guard(
+            routeManager.verifyRoutes(
+              hospitalSubnets: effectiveSubnets,
+              gateway: currentGateway,
+              interfaceName: currentIface,
+            ),
+            timeout: const Duration(seconds: 15),
           );
 
           if (missingRoutes.isNotEmpty) {
@@ -538,7 +580,10 @@ class ConnectionWorkflowService {
           }
           var rolledBack = false;
           try {
-            await routeManager.disableSplitTunnel();
+            await guard(
+              routeManager.disableSplitTunnel(),
+              timeout: const Duration(seconds: 30),
+            );
             rolledBack = true;
           } catch (_) {
             // La limpieza es best-effort; en móvil o macOS puede no haber rutas.
@@ -575,7 +620,10 @@ class ConnectionWorkflowService {
       // servers through the newly installed routes.
       if (onSelectServer != null) {
         try {
-          final selected = await onSelectServer();
+          final selected = await guard(
+            onSelectServer(),
+            timeout: const Duration(seconds: 30),
+          );
           if (selected != null) {
             effectiveHost = selected.host;
             effectivePort = selected.port;
@@ -594,9 +642,12 @@ class ConnectionWorkflowService {
         if (_requiresNetworkConfig &&
             effectiveSubnets.isNotEmpty &&
             effectiveHost.trim().isNotEmpty) {
-          final finalSubnets = await _resolveHostSubnets(
-            effectiveHost.trim(),
-            gateway: currentGateway,
+          final finalSubnets = await guard(
+            _resolveHostSubnets(
+              effectiveHost.trim(),
+              gateway: currentGateway,
+            ),
+            timeout: const Duration(seconds: 15),
           );
           final missing = finalSubnets
               .where(
@@ -609,14 +660,18 @@ class ConnectionWorkflowService {
                 missing, currentGateway, currentIface);
             var added = false;
             try {
-              final splitMsg = await routeManager.enableSplitTunnel(
-                hospitalSubnets: missing,
-                gateway: currentGateway,
-                interfaceName: currentIface,
+              final splitMsg = await guard(
+                routeManager.enableSplitTunnel(
+                  hospitalSubnets: missing,
+                  gateway: currentGateway,
+                  interfaceName: currentIface,
+                ),
+                timeout: const Duration(seconds: 45),
               );
               added = true;
               splitTunnelEnabledThisAttempt = true;
               effectiveSubnets = [...effectiveSubnets, ...missing];
+              routedSubnets = [...effectiveSubnets];
               yield WorkflowState(
                   step: ConnectionStep.splitTunnel, logMessage: splitMsg);
               yield WorkflowState(
@@ -637,11 +692,14 @@ class ConnectionWorkflowService {
                   // El registro de limpieza es secundario.
                 }
               }
-              await Future<void>.delayed(const Duration(milliseconds: 600));
-              final stillMissing = await routeManager.verifyRoutes(
-                hospitalSubnets: missing,
-                gateway: currentGateway,
-                interfaceName: currentIface,
+              await pause(const Duration(milliseconds: 600));
+              final stillMissing = await guard(
+                routeManager.verifyRoutes(
+                  hospitalSubnets: missing,
+                  gateway: currentGateway,
+                  interfaceName: currentIface,
+                ),
+                timeout: const Duration(seconds: 15),
               );
               if (stillMissing.isNotEmpty) {
                 throw RouteConfigurationException(
@@ -651,7 +709,10 @@ class ConnectionWorkflowService {
             } catch (e) {
               if (added) {
                 try {
-                  await routeManager.disableSplitTunnel();
+                  await guard(
+                    routeManager.disableSplitTunnel(),
+                    timeout: const Duration(seconds: 30),
+                  );
                   splitTunnelEnabledThisAttempt = false;
                   effectiveSubnets = const [];
                   if (onSplitTunnelRolledBack != null) {
@@ -688,8 +749,11 @@ class ConnectionWorkflowService {
       );
 
       try {
-        final addresses = await InternetAddress.lookup(sanitizedHost)
-            .timeout(const Duration(seconds: 4));
+        final addresses = await guard(
+          InternetAddress.lookup(sanitizedHost)
+              .timeout(const Duration(seconds: 4)),
+          timeout: const Duration(seconds: 6),
+        );
         if (addresses.isNotEmpty) {
           yield WorkflowState(
             step: ConnectionStep.preLaunch,
@@ -713,7 +777,10 @@ class ConnectionWorkflowService {
         );
       }
 
-      final hostPing = await networkDiagnostics.ping(sanitizedHost);
+      final hostPing = await guard(
+        networkDiagnostics.ping(sanitizedHost),
+        timeout: const Duration(seconds: 15),
+      );
       if (hostPing != null) {
         yield WorkflowState(
             step: ConnectionStep.preLaunch,
@@ -728,8 +795,10 @@ class ConnectionWorkflowService {
         );
       }
 
-      final tcpConnectTime =
-          await networkDiagnostics.checkTcpPort(sanitizedHost, sanitizedPort);
+      final tcpConnectTime = await guard(
+        networkDiagnostics.checkTcpPort(sanitizedHost, sanitizedPort),
+        timeout: const Duration(seconds: 15),
+      );
       if (tcpConnectTime == null) {
         final probeError = networkDiagnostics.lastProbeError;
         throw RdpTimeoutException(
@@ -744,23 +813,68 @@ class ConnectionWorkflowService {
       yield WorkflowState(
           step: ConnectionStep.launchRdp, logMessage: _t.logWorkflowStepLaunch);
 
-      final available = await rdpLauncher.isRdpClientAvailable();
-      if (!available) {
-        throw RdpLaunchException(_t.errorRdpClientMissing);
+      if (useEmbeddedSession && embeddedSessionHandler != null) {
+        final message = await guard(
+          embeddedSessionHandler(
+            RdpSessionRequest(
+              host: sanitizedHost,
+              port: sanitizedPort,
+              username: sanitizedUser ?? '',
+              domain: sanitizedDomain ?? '',
+            ),
+          ),
+          timeout: const Duration(seconds: 10),
+        );
+        yield WorkflowState(
+          step: ConnectionStep.done,
+          logMessage: message,
+          isFinished: true,
+        );
+        return;
       }
 
-      final ready = await rdpLauncher.preLaunch();
+      final available = await guard(
+        rdpLauncher.isRdpClientAvailable(),
+        timeout: const Duration(seconds: 20),
+      );
+      if (!available) {
+        yield WorkflowState(
+          step: ConnectionStep.launchRdp,
+          logMessage: _t.logRdpClientInstalling,
+        );
+        var installed = false;
+        try {
+          installed = await guard(
+                rdpLauncher.ensureRdpClientInstalled(),
+                timeout: const Duration(minutes: 5),
+              ) ==
+              true;
+        } catch (_) {
+          installed = false;
+        }
+        if (!installed) {
+          throw RdpLaunchException(_t.errorRdpClientMissing);
+        }
+      }
+
+      final ready = await guard(
+        rdpLauncher.preLaunch(),
+        timeout: const Duration(seconds: 30),
+      );
       if (!ready) {
         throw RdpLaunchException(_t.errorRdpHandlerMissing);
       }
 
-      final launchResult = await rdpLauncher.launchRdp(
-        host: sanitizedHost,
-        port: sanitizedPort,
-        username: sanitizedUser,
-        domain: sanitizedDomain,
-        profile: rdpProfile,
-        measuredLatencyMs: tcpConnectTime,
+      final launchResult = await guard(
+        rdpLauncher.launchRdp(
+          host: sanitizedHost,
+          port: sanitizedPort,
+          username: sanitizedUser,
+          domain: sanitizedDomain,
+          profile: rdpProfile,
+          measuredLatencyMs: tcpConnectTime,
+        ),
+        timeout: const Duration(seconds: 30),
       );
 
       yield WorkflowState(
@@ -768,13 +882,16 @@ class ConnectionWorkflowService {
           logMessage: launchResult,
           isFinished: true);
     } catch (e) {
+      final cancelled = e is ConnectionCancelledException;
       if (splitTunnelEnabledThisAttempt || splitTunnelSetupAttempted) {
         yield WorkflowState(
           step: ConnectionStep.error,
           logMessage: _t.logWorkflowRollbackStart,
         );
         try {
-          await routeManager.disableSplitTunnel();
+          await routeManager
+              .disableSplitTunnel()
+              .timeout(const Duration(seconds: 30));
           if (onSplitTunnelRolledBack != null) {
             try {
               await onSplitTunnelRolledBack();
@@ -786,6 +903,31 @@ class ConnectionWorkflowService {
             step: ConnectionStep.error,
             logMessage: _t.logWorkflowRollbackDone,
           );
+
+          // A rollback that reported success can still leave routes behind
+          // when the interface changed while it ran. Verify and surface it
+          // instead of silently trusting the disable call.
+          if (routedSubnets.isNotEmpty) {
+            try {
+              final leftover = await routeManager
+                  .verifyRoutes(
+                    hospitalSubnets: routedSubnets,
+                    gateway: rollbackGateway,
+                    interfaceName: rollbackIface,
+                  )
+                  .timeout(const Duration(seconds: 8));
+              if (leftover.isNotEmpty) {
+                yield WorkflowState(
+                  step: ConnectionStep.error,
+                  logMessage:
+                      _t.logWorkflowRollbackLeftRoutes(leftover.join(', ')),
+                  isError: true,
+                );
+              }
+            } catch (_) {
+              // Verification is best-effort; the rollback above already ran.
+            }
+          }
         } catch (disableError) {
           yield WorkflowState(
             step: ConnectionStep.error,
@@ -793,6 +935,16 @@ class ConnectionWorkflowService {
             isError: true,
           );
         }
+      }
+
+      if (cancelled) {
+        yield WorkflowState(
+          step: ConnectionStep.idle,
+          logMessage: _t.logConnectionCancelled,
+          isFinished: true,
+          isCancelled: true,
+        );
+        return;
       }
 
       String errorMsg = e.toString();

@@ -2,11 +2,13 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_gen/gen_l10n/app_localizations.dart';
+import 'package:medlink_connect/core/connection_attempt.dart';
 import 'package:medlink_connect/core/connection_workflow_service.dart';
 import 'package:medlink_connect/core/exceptions.dart';
 import 'package:medlink_connect/core/input_sanitizer.dart';
 import 'package:medlink_connect/core/network_diagnostics.dart';
 import 'package:medlink_connect/core/rdp_launcher.dart';
+import 'package:medlink_connect/core/rdp_session.dart';
 import 'package:medlink_connect/core/route_manager.dart';
 import 'package:medlink_connect/core/settings_storage.dart';
 import 'package:medlink_connect/core/wifi_manager.dart';
@@ -34,6 +36,7 @@ class HomeController extends ChangeNotifier {
   final RouteManager routeManager;
   final NetworkDiagnostics networkDiagnostics;
   final RdpLauncher rdpLauncher;
+  final RdpSession? rdpSession;
   final ConnectionWorkflowService workflowService;
   final AppLocalizations l10n;
 
@@ -43,6 +46,7 @@ class HomeController extends ChangeNotifier {
     required this.routeManager,
     required this.networkDiagnostics,
     required this.rdpLauncher,
+    this.rdpSession,
     required this.workflowService,
     required this.l10n,
   }) : errorGuidance = ErrorGuidanceResolver(l10n) {
@@ -50,6 +54,49 @@ class HomeController extends ChangeNotifier {
   }
 
   bool _disposed = false;
+  bool _embeddedRdpAvailable = false;
+
+  RdpSessionRequest? _pendingSession;
+  bool _sessionActive = false;
+
+  /// Cancellation token for the connection that is currently running.
+  ConnectionAttempt? _connectionAttempt;
+
+  ServerPreset? _cachedDiagnosis;
+  DateTime? _cachedDiagnosisAt;
+  String _cachedDiagnosisNetwork = '';
+
+  /// True while a connection can still be aborted by the user.
+  bool get canCancelConnection =>
+      _busy && _connectionAttempt != null && !_connectionAttempt!.isCancelled;
+
+  /// Aborts the running attempt and lets the workflow roll back the tunnel.
+  void cancelConnection() {
+    final attempt = _connectionAttempt;
+    if (attempt == null || attempt.isCancelled) return;
+    log(l10n.logConnectionCancelling);
+    attempt.cancel();
+    _notify();
+  }
+
+  String get _diagnosisNetworkKey =>
+      '$currentWifiSsid|${gatewayCtrl.text.trim()}|${ifaceCtrl.text.trim()}';
+
+  /// Connection prepared by the workflow that must be opened in the embedded
+  /// session screen. Consumed by the UI once it navigates.
+  RdpSessionRequest? get pendingSession => _pendingSession;
+
+  void consumePendingSession() {
+    if (_pendingSession == null) return;
+    _pendingSession = null;
+    _notify();
+  }
+
+  /// Whether this build actually renders the RDP session inside the app.
+  ///
+  /// This is resolved at runtime from the native backend instead of assuming
+  /// Linux, so builds without FreeRDP fall back to an external client.
+  bool get embeddedRdpSupported => _embeddedRdpAvailable;
 
   void _notify() {
     if (!_disposed) notifyListeners();
@@ -238,13 +285,50 @@ class HomeController extends ChangeNotifier {
     } catch (e) {
       log(l10n.logCleanupSettingsError('$e'), isError: true);
     }
+    await _detectEmbeddedRdp();
     _loaded = true;
     _notify();
     setReadyGuidance();
 
-    // We can run these without awaiting init
+    // We can run these without awaiting init. The external client is only
+    // installed after the user asks for a connection: installing packages as
+    // root during startup is intrusive on managed hospital machines.
     refreshWifiNetworks(silent: true);
     syncCurrentWifiInfo(silent: true, overwrite: false);
+  }
+
+  /// Resolves whether the embedded RDP engine is really available in this
+  /// build. Without this, a Linux build compiled without FreeRDP would try to
+  /// use the embedded session and fail instead of falling back.
+  Future<void> _detectEmbeddedRdp() async {
+    final session = rdpSession;
+    if (session == null) {
+      _embeddedRdpAvailable = false;
+      return;
+    }
+    try {
+      _embeddedRdpAvailable = await session.isAvailable();
+    } catch (_) {
+      _embeddedRdpAvailable = false;
+    }
+  }
+
+  /// Makes sure a compatible RDP client is available, installing it through
+  /// the system package manager when it is missing (Linux). Safe to call on
+  /// every startup; it is a no-op when a client is already present.
+  Future<void> ensureRdpClientAvailable({bool silent = false}) async {
+    try {
+      final available = await rdpLauncher.isRdpClientAvailable();
+      if (available != false) return;
+      if (!silent) log(l10n.logRdpClientInstalling);
+      final installed = await rdpLauncher.ensureRdpClientInstalled() == true;
+      log(
+        installed ? l10n.logRdpClientInstalled : l10n.logRdpClientInstallFailed,
+        isError: !installed,
+      );
+    } catch (e) {
+      log(l10n.logRdpClientInstallError('$e'), isError: true);
+    }
   }
 
   Future<void> _persistSplitTunnelCleanup({
@@ -313,7 +397,11 @@ class HomeController extends ChangeNotifier {
     manualWifiCtrl.text = s.wifiSsid;
     _presetSelector.selectedPresetId = s.selectedServerPresetId;
 
-    _presetSelector.presets = ServerPresetSelector.hospitalCatalog(l10n);
+    _presetSelector.presets = ServerPresetSelector.catalogFromJson(
+          const String.fromEnvironment('MEDLINK_SERVER_PRESETS'),
+          l10n,
+        ) ??
+        ServerPresetSelector.hospitalCatalog(l10n);
     _presetSelector.keepSelectionValid();
   }
 
@@ -393,8 +481,34 @@ class HomeController extends ChangeNotifier {
 
   Future<ServerPreset?> diagnoseBestServerPreset({
     bool updateGuidance = true,
+    bool allowCache = true,
   }) async {
+    // Chaining "Conectar Wi-Fi" and "Conectar" used to probe every preset
+    // twice. Reuse a recent result while the network is unchanged.
+    final cached = _cachedDiagnosis;
+    final cachedAt = _cachedDiagnosisAt;
+    if (allowCache &&
+        cached != null &&
+        cachedAt != null &&
+        DateTime.now().difference(cachedAt) < const Duration(seconds: 30) &&
+        _cachedDiagnosisNetwork == _diagnosisNetworkKey) {
+      log(l10n.logDiagnosisCached(cached.label));
+      if (updateGuidance) {
+        applyServerPreset(cached, announce: false);
+        _notify();
+      }
+      return cached;
+    }
+
     final best = await _presetSelector.diagnoseBest(apply: updateGuidance);
+    if (best != null) {
+      _cachedDiagnosis = best;
+      _cachedDiagnosisAt = DateTime.now();
+      _cachedDiagnosisNetwork = _diagnosisNetworkKey;
+    } else {
+      _cachedDiagnosis = null;
+      _cachedDiagnosisAt = null;
+    }
     if (updateGuidance && best != null) {
       _notify();
     }
@@ -918,11 +1032,13 @@ class HomeController extends ChangeNotifier {
   }
 
   Future<void> connect() async {
-    if (_busy) return;
+    if (_busy || _sessionActive) return;
 
     clearGuidance();
     _busy = true;
     _step = ConnectionStep.diagnostics;
+    final attempt = ConnectionAttempt();
+    _connectionAttempt = attempt;
     _notify();
 
     try {
@@ -1013,6 +1129,16 @@ class HomeController extends ChangeNotifier {
         gateway: gateway,
         iface: iface,
         resolvedPort: port,
+        attempt: attempt,
+        useEmbeddedSession: embeddedRdpSupported,
+        embeddedSessionHandler: embeddedRdpSupported
+            ? (request) async {
+                _pendingSession = request;
+                _sessionActive = true;
+                _notify();
+                return l10n.logEmbeddedSessionReady;
+              }
+            : null,
         candidateHosts: shouldAutoSelect
             ? serverPresets.map((preset) => preset.host).toList(growable: false)
             : const [],
@@ -1061,7 +1187,13 @@ class HomeController extends ChangeNotifier {
         _step = state.step;
         log(state.logMessage, isError: state.isError);
 
-        if (state.isFinished && !state.isError) {
+        if (state.isCancelled) {
+          _step = ConnectionStep.idle;
+          setGuidance(
+            l10n.guidanceCancelledTitle,
+            bullets: [l10n.guidanceCancelledBullet],
+          );
+        } else if (state.isFinished && !state.isError) {
           await _saveSettingsSafely();
           setGuidance(
             l10n.guidanceConnectedTitle,
@@ -1078,6 +1210,7 @@ class HomeController extends ChangeNotifier {
     } finally {
       wifiPasswordCtrl.clear();
       _busy = false;
+      _connectionAttempt = null;
       if (_step == ConnectionStep.diagnostics) {
         _step = ConnectionStep.idle;
       }
@@ -1086,6 +1219,7 @@ class HomeController extends ChangeNotifier {
   }
 
   Future<void> disconnect() async {
+    _sessionActive = false;
     if (_busy) return;
     clearGuidance();
     _busy = true;

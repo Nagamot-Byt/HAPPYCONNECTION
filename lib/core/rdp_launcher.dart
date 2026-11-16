@@ -14,6 +14,15 @@ abstract class RdpLauncher {
   /// Remote Desktop) is available on the system.
   Future<bool> isRdpClientAvailable();
 
+  /// Ensures a compatible RDP client is installed, installing it through the
+  /// system package manager when it is missing.
+  ///
+  /// On Linux this may request administrator privileges (via `pkexec`) to
+  /// install Remmina/FreeRDP and register the `rdp://` handler. On platforms
+  /// where the client is always present (Windows) or installation is not
+  /// supported, it resolves to the current availability.
+  Future<bool> ensureRdpClientInstalled();
+
   /// Launches an RDP connection to the given [host].
   ///
   /// Constructs an `rdp://` or `ms-rd-web://` URI and hands it off to

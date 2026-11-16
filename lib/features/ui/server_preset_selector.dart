@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:flutter_gen/gen_l10n/app_localizations.dart';
 import 'package:medlink_connect/core/network_diagnostics.dart';
 import 'package:medlink_connect/features/ui/home_models.dart';
@@ -44,6 +46,43 @@ class ServerPresetSelector {
             host: 'serv_urgencias.huv.gov.co',
             port: 3389),
       ];
+
+  /// Loads a hospital catalog from a JSON deployment override.
+  ///
+  /// Packaging builds can pass `--dart-define=MEDLINK_SERVER_PRESETS='[...]'`
+  /// so a different hospital does not need a code change. Invalid JSON keeps
+  /// the built-in HUV catalog through the caller's fallback.
+  static List<ServerPreset>? catalogFromJson(
+    String? source,
+    AppLocalizations l10n,
+  ) {
+    final trimmed = source?.trim() ?? '';
+    if (trimmed.isEmpty) return null;
+    try {
+      final decoded = jsonDecode(trimmed);
+      if (decoded is! List) return null;
+      final presets = <ServerPreset>[];
+      for (final item in decoded) {
+        if (item is! Map) continue;
+        final id = item['id']?.toString().trim() ?? '';
+        final host = item['host']?.toString().trim() ?? '';
+        if (id.isEmpty || host.isEmpty) continue;
+        final rawLabel = item['label']?.toString().trim() ?? '';
+        final port = item['port'] is num
+            ? (item['port'] as num).toInt()
+            : int.tryParse('${item['port']}') ?? 3389;
+        presets.add(ServerPreset(
+          id: id,
+          label: rawLabel.isEmpty ? host : rawLabel,
+          host: host,
+          port: port,
+        ));
+      }
+      return presets.isEmpty ? null : presets;
+    } catch (_) {
+      return null;
+    }
+  }
 
   List<ServerPreset> _presets = [];
   List<ServerPreset> get presets => List.unmodifiable(_presets);
@@ -121,23 +160,16 @@ class ServerPresetSelector {
       if (apply) applyPreset(best);
       return best;
     }
-    ServerPreset? fallback;
-    for (final preset in _presets) {
-      if (preset.isConfigured) {
-        fallback = preset;
-        break;
-      }
-    }
-    if (fallback == null) {
+    // No server answered. Keep the host the user typed instead of silently
+    // switching to a preset that is also unreachable: that only converts a
+    // clear "nobody responds" into a slower RDP timeout with a different
+    // target than the one the routes were installed for.
+    if (!_presets.any((preset) => preset.isConfigured)) {
       onLog(l10n.presetsEmptySubtitle, isError: true);
       return null;
     }
-    onLog(
-      l10n.logNoServerResponded(fallback.label),
-      isError: true,
-    );
-    if (apply) applyPreset(fallback);
-    return fallback;
+    onLog(l10n.logNoServerRespondedAny, isError: true);
+    return null;
   }
 
   Future<({int? latency, String? error})> measureTcpPortWithRetryDetailed(

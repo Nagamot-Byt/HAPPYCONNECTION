@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:fake_async/fake_async.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
@@ -5,11 +7,13 @@ import 'package:flutter_gen/gen_l10n/app_localizations_en.dart';
 import 'package:flutter_gen/gen_l10n/app_localizations_es.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mocktail/mocktail.dart';
+import 'package:medlink_connect/core/connection_attempt.dart';
 import 'package:medlink_connect/core/connection_workflow_service.dart';
 import 'package:medlink_connect/core/exceptions.dart';
 import 'package:medlink_connect/core/route_manager.dart';
 import 'package:medlink_connect/core/network_diagnostics.dart';
 import 'package:medlink_connect/core/rdp_launcher.dart';
+import 'package:medlink_connect/core/rdp_session.dart';
 import 'package:medlink_connect/core/wifi_manager.dart';
 import 'package:medlink_connect/features/ui/home_controller.dart'
     show ConnectionStep;
@@ -1228,7 +1232,7 @@ void main() {
         resolvedPort: 3389,
       ).listen(states.add);
 
-      async.elapse(const Duration(seconds: 12));
+      async.elapse(const Duration(seconds: 22));
       async.flushMicrotasks();
       subscription.cancel();
 
@@ -1270,7 +1274,7 @@ void main() {
         resolvedPort: 3389,
       ).listen(states.add);
 
-      async.elapse(const Duration(seconds: 12));
+      async.elapse(const Duration(seconds: 22));
       async.flushMicrotasks();
       subscription.cancel();
 
@@ -1664,5 +1668,117 @@ void main() {
 
     expect(states.last.step, ConnectionStep.error);
     expect(states.last.logMessage, contains('rdp://'));
+  });
+
+  test('embedded sessions bypass the external launcher', () async {
+    _stubRoutes(mockRouteManager);
+    when(() => mockNetworkDiagnostics.ping('192.168.1.100'))
+        .thenAnswer((_) async => 20);
+    when(() => mockNetworkDiagnostics.checkTcpPort('192.168.1.100', 3389))
+        .thenAnswer((_) async => 25);
+
+    RdpSessionRequest? received;
+    final states = await workflowService.connect(
+      subnets: ['10.0.0.0/8'],
+      host: '192.168.1.100',
+      user: 'doctor',
+      domain: 'HUV',
+      selectedWifi: '',
+      gateway: '192.168.1.1',
+      iface: 'Wi-Fi',
+      resolvedPort: 3389,
+      useEmbeddedSession: true,
+      embeddedSessionHandler: (request) async {
+        received = request;
+        return 'Sesión embebida iniciada';
+      },
+    ).toList();
+
+    expect(received?.host, '192.168.1.100');
+    expect(received?.username, 'doctor');
+    expect(received?.domain, 'HUV');
+    expect(received?.port, 3389);
+    expect(states.last.step, ConnectionStep.done);
+    expect(states.last.logMessage, 'Sesión embebida iniciada');
+    verifyNever(() => mockRdpLauncher.isRdpClientAvailable());
+    verifyNever(() => mockRdpLauncher.launchRdp(
+          host: any(named: 'host'),
+          port: any(named: 'port'),
+          username: any(named: 'username'),
+          domain: any(named: 'domain'),
+          profile: any(named: 'profile'),
+          measuredLatencyMs: any(named: 'measuredLatencyMs'),
+        ));
+  });
+
+  test('cancelling an attempt rolls back the tunnel and finishes as cancelled',
+      () {
+    _stubRoutes(mockRouteManager);
+    when(() => mockNetworkDiagnostics.ping('10.0.0.100'))
+        .thenAnswer((_) async => 5);
+    final tcp = Completer<int?>();
+    when(() => mockNetworkDiagnostics.checkTcpPort('10.0.0.100', 3389))
+        .thenAnswer((_) => tcp.future);
+    when(() => mockRouteManager.disableSplitTunnel())
+        .thenAnswer((_) async => 'Rutas retiradas');
+
+    fakeAsync((async) {
+      final attempt = ConnectionAttempt();
+      final states = <WorkflowState>[];
+      final subscription = workflowService.connect(
+        subnets: ['10.0.0.0/8'],
+        host: '10.0.0.100',
+        user: '',
+        domain: '',
+        selectedWifi: '',
+        gateway: '192.168.1.1',
+        iface: 'Wi-Fi',
+        resolvedPort: 3389,
+        attempt: attempt,
+      ).listen(states.add);
+
+      async.elapse(const Duration(seconds: 2));
+      expect(attempt.isCancelled, isFalse);
+      attempt.cancel();
+      async.elapse(const Duration(seconds: 1));
+      async.flushMicrotasks();
+      subscription.cancel();
+
+      expect(states.last.isCancelled, isTrue);
+      expect(states.last.step, ConnectionStep.idle);
+      verify(() => mockRouteManager.disableSplitTunnel()).called(1);
+    });
+  });
+
+  test('an exhausted budget fails fast with a timeout', () async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.linux;
+    addTearDown(() => debugDefaultTargetPlatformOverride = null);
+    when(() => mockWifiManager.getCurrentConnectionInfo()).thenAnswer(
+      (_) async => const WifiConnectionInfo(
+        ssid: 'OtraRed',
+        interfaceName: 'Wi-Fi',
+        gateway: '192.168.1.1',
+      ),
+    );
+    final never = Completer<String>();
+    when(() => mockWifiManager.connect(
+          ssid: 'HUV_WIFI',
+          password: any(named: 'password'),
+        )).thenAnswer((_) => never.future);
+
+    final states = await workflowService.connect(
+      subnets: ['10.0.0.0/8'],
+      host: '10.0.0.100',
+      user: '',
+      domain: '',
+      selectedWifi: 'HUV_WIFI',
+      gateway: '',
+      iface: '',
+      resolvedPort: 3389,
+      attempt: ConnectionAttempt(budget: Duration.zero),
+    ).toList();
+
+    expect(states.last.isError, isTrue);
+    expect(states.last.logMessage, contains('tiempo máximo'));
   });
 }

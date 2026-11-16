@@ -11,10 +11,12 @@ import 'package:medlink_connect/core/connection_workflow_service.dart';
 import 'package:medlink_connect/core/injection.dart';
 import 'package:medlink_connect/core/network_diagnostics.dart';
 import 'package:medlink_connect/core/rdp_launcher.dart';
+import 'package:medlink_connect/core/rdp_session.dart';
 import 'package:medlink_connect/core/route_manager.dart';
 import 'package:medlink_connect/core/settings_storage.dart';
 import 'package:medlink_connect/core/theme_controller.dart';
 import 'package:medlink_connect/core/wifi_manager.dart';
+import 'package:medlink_connect/features/rdp_session/rdp_session_screen.dart';
 import 'package:medlink_connect/features/ui/home_controller.dart';
 import 'package:medlink_connect/features/ui/home_screen.dart';
 
@@ -30,6 +32,76 @@ class MockConnectionWorkflowService extends Mock
 class MockWifiManager extends Mock implements WifiManager {}
 
 class MockSettingsStorage extends Mock implements SettingsStorage {}
+
+class MockRdpSession extends Mock implements RdpSession {}
+
+/// Minimal native-free session used to render the embedded screen.
+class FakeEmbeddedSession implements RdpSession {
+  final _events = StreamController<RdpSessionEvent>.broadcast();
+
+  @override
+  Stream<RdpSessionEvent> get events => _events.stream;
+
+  @override
+  Stream<RdpClipboardEvent> get clipboard => const Stream.empty();
+
+  @override
+  Future<void> setClipboard({
+    required int sessionId,
+    required String text,
+  }) async {}
+
+  @override
+  Future<bool> isAvailable() async => true;
+
+  @override
+  Future<RdpSessionHandle> createSession() async =>
+      const RdpSessionHandle(sessionId: 1, textureId: 2);
+
+  @override
+  Future<void> connect({
+    required int sessionId,
+    required RdpSessionRequest request,
+    String password = '',
+    bool ignoreCertificate = false,
+    String trustedFingerprint = '',
+    int width = 1280,
+    int height = 720,
+  }) async {}
+
+  @override
+  Future<void> disconnect({required int sessionId}) async {}
+
+  @override
+  Future<void> destroySession({required int sessionId}) async {}
+
+  @override
+  Future<void> sendMouse({
+    required int sessionId,
+    required int flags,
+    required int x,
+    required int y,
+  }) async {}
+
+  @override
+  Future<void> sendKey({
+    required int sessionId,
+    required int flags,
+    required int scancode,
+  }) async {}
+
+  @override
+  Future<void> sendUnicode({
+    required int sessionId,
+    required int flags,
+    required int codepoint,
+  }) async {}
+
+  @override
+  Future<void> dispose() async {
+    await _events.close();
+  }
+}
 
 void main() {
   late MockNetworkDiagnostics mockNetworkDiagnostics;
@@ -108,6 +180,7 @@ void main() {
           resolvedPort: any(named: 'resolvedPort'),
           rdpProfile: any(named: 'rdpProfile'),
           wifiPassword: any(named: 'wifiPassword'),
+          attempt: any(named: 'attempt'),
           onSelectServer: any(named: 'onSelectServer'),
           onSplitTunnelEnabled: any(named: 'onSplitTunnelEnabled'),
           onSplitTunnelRolledBack: any(named: 'onSplitTunnelRolledBack'),
@@ -323,5 +396,68 @@ void main() {
 
     verify(() => mockSettingsStorage.clear()).called(1);
     expect(themeController.mode, ThemeMode.system);
+  });
+
+  testWidgets('opens the embedded session when the engine is available',
+      (tester) async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.linux;
+    try {
+      final session = FakeEmbeddedSession();
+      getIt.registerSingleton<RdpSession>(session);
+      when(() => mockRouteManager.disableSplitTunnel())
+          .thenAnswer((_) async => 'rutas retiradas');
+
+      when(() => mockWorkflowService.connect(
+            subnets: any(named: 'subnets'),
+            host: any(named: 'host'),
+            user: any(named: 'user'),
+            domain: any(named: 'domain'),
+            selectedWifi: any(named: 'selectedWifi'),
+            gateway: any(named: 'gateway'),
+            iface: any(named: 'iface'),
+            resolvedPort: any(named: 'resolvedPort'),
+            rdpProfile: any(named: 'rdpProfile'),
+            wifiPassword: any(named: 'wifiPassword'),
+            attempt: any(named: 'attempt'),
+            onSelectServer: any(named: 'onSelectServer'),
+            onSplitTunnelEnabled: any(named: 'onSplitTunnelEnabled'),
+            onSplitTunnelRolledBack: any(named: 'onSplitTunnelRolledBack'),
+            onSplitTunnelUnavailable: any(named: 'onSplitTunnelUnavailable'),
+            useEmbeddedSession: any(named: 'useEmbeddedSession'),
+            embeddedSessionHandler: any(named: 'embeddedSessionHandler'),
+          )).thenAnswer((invocation) {
+        final handler = invocation.namedArguments[#embeddedSessionHandler]
+            as Future<String> Function(RdpSessionRequest)?;
+        return () async* {
+          final message = await handler!(
+            const RdpSessionRequest(host: '10.0.0.50', port: 3389),
+          );
+          yield WorkflowState(
+            step: ConnectionStep.done,
+            logMessage: message,
+            isFinished: true,
+          );
+        }();
+      });
+
+      await pumpHome(tester);
+      await fillConnectableFields(tester, controllerOf(tester));
+
+      // Drive the controller directly: the embedded session is handed over
+      // through `pendingSession` once the workflow reaches the launch step.
+      unawaited(controllerOf(tester).connect());
+      await tester.pumpAndSettle();
+
+      expect(find.byType(RdpSessionScreen), findsOneWidget);
+      expect(find.textContaining('10.0.0.50:3389'), findsOneWidget);
+
+      // Leaving the session returns home and releases the split tunnel.
+      await tester.tap(find.byType(BackButton));
+      await tester.pumpAndSettle();
+      expect(find.byType(RdpSessionScreen), findsNothing);
+      verify(() => mockRouteManager.disableSplitTunnel()).called(1);
+    } finally {
+      debugDefaultTargetPlatformOverride = null;
+    }
   });
 }

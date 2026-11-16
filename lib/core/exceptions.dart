@@ -57,3 +57,19 @@ class NetworkDiagnosticException extends MedLinkException {
   const NetworkDiagnosticException(super.message)
       : super(type: MedLinkErrorType.network);
 }
+
+/// Thrown when the user cancels a connection attempt.
+class ConnectionCancelledException extends MedLinkException {
+  const ConnectionCancelledException()
+      : super('Conexión cancelada por el usuario.',
+            type: MedLinkErrorType.network);
+}
+
+/// Thrown when a connection attempt exceeds its global time budget.
+class ConnectionTimeoutException extends MedLinkException {
+  const ConnectionTimeoutException(
+      [super.message =
+          'La conexión superó el tiempo máximo permitido. Revisa la red e '
+              'inténtalo de nuevo.'])
+      : super(type: MedLinkErrorType.network);
+}

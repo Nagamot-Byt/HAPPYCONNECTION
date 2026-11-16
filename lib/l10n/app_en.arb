@@ -198,6 +198,17 @@
   "logRdpClientAvailable": "RDP client available.",
   "logRdpClientUnavailable": "No available RDP client was found.",
   "findingRdpClientUnavailable": "The system does not report an available RDP client.",
+  "logRdpClientInstalling": "No RDP client was found. Installing automatically…",
+  "logRdpClientInstalled": "RDP client installed successfully.",
+  "logRdpClientInstallFailed": "The RDP client could not be installed automatically. Install it manually (Remmina or FreeRDP).",
+  "logRdpClientInstallError": "Error installing the RDP client: {error}",
+  "@logRdpClientInstallError": {
+    "placeholders": {
+      "error": {
+        "type": "String"
+      }
+    }
+  },
   "logRoutesPresent": "The hospital routes are already present.",
   "logRoutesMissing": "Hospital routes are missing: {routes}.",
   "findingRoutesMissing": "Hospital routes are still missing: {routes}.",
@@ -402,5 +413,52 @@
         "type": "String"
       }
     }
-  }
+  },
+  "logEmbeddedSessionReady": "Embedded RDP session ready. Enter the password to connect.",
+  "rdpSessionTitle": "Remote desktop",
+  "rdpSessionPasswordLabel": "RDP password",
+  "rdpSessionPasswordHint": "Leave it empty if the server does not require one.",
+  "rdpSessionIgnoreCertificate": "Accept untrusted certificates",
+  "rdpSessionIgnoreCertificateHint": "Only enable it for hospital servers with self-signed certificates.",
+  "rdpSessionConnect": "Connect",
+  "rdpSessionReconnect": "Reconnect",
+  "rdpSessionDisconnect": "Disconnect",
+  "rdpSessionConnecting": "Connecting…",
+  "rdpSessionConnected": "Connected",
+  "rdpSessionDisconnected": "Disconnected",
+  "rdpSessionFailed": "Connection error",
+  "rdpSessionNotAvailable": "The embedded RDP engine is not available. Install freerdp3-dev and libwinpr3-dev and rebuild the app.",
+  "rdpSessionCertificateRequired": "Server certificate",
+  "rdpSessionCertificateBody": "The server certificate is not trusted by this computer. Check the fingerprint with the hospital IT team before accepting it.",
+  "rdpSessionCertificateUnknown": "The server did not report a fingerprint.",
+  "rdpSessionCertificateTrust": "Trust and connect",
+  "rdpSessionCertificateCancel": "Cancel",
+  "rdpSessionReconnecting": "Reconnecting automatically (attempt {attempt} of 3)…",
+  "@rdpSessionReconnecting": {
+    "placeholders": {
+      "attempt": {"type": "int"}
+    }
+  },
+  "rdpSessionCreateTimeout": "The RDP engine took too long to create the session. Try again.",
+  "rdpSessionNetworkLost": "The network connection was lost. Check the Wi-Fi and connect again.",
+  "rdpSessionForgetCertificate": "Forget trusted certificate",
+  "rdpSessionOpenExternal": "Open with external client",
+  "rdpSessionExternalUnavailable": "No external RDP client is available on this computer.",
+  "logNoServerRespondedAny": "No catalog server responded; the current server was kept.",
+  "logDiagnosisCached": "Recent diagnosis reused: {label}.",
+  "@logDiagnosisCached": {
+    "placeholders": {
+      "label": {"type": "String"}
+    }
+  },
+  "logConnectionCancelling": "Cancelling the connection…",
+  "logConnectionCancelled": "Connection cancelled.",
+  "logWorkflowRollbackLeftRoutes": "Routes were left active after rollback: {routes}. Review them before connecting again.",
+  "@logWorkflowRollbackLeftRoutes": {
+    "placeholders": {
+      "routes": {"type": "String"}
+    }
+  },
+  "guidanceCancelledTitle": "Connection cancelled",
+  "guidanceCancelledBullet": "The computer's network configuration was not changed."
 }

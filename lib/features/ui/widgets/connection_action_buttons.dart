@@ -43,6 +43,12 @@ class ConnectionActionButtons extends StatelessWidget {
               : const Icon(Icons.play_arrow),
           label: Text(AppLocalizations.of(context)!.connectAndLaunchRdp),
         ),
+        if (controller.canCancelConnection)
+          OutlinedButton.icon(
+            onPressed: controller.cancelConnection,
+            icon: const Icon(Icons.close),
+            label: Text(AppLocalizations.of(context)!.cancel),
+          ),
         OutlinedButton.icon(
           onPressed: (controller.busy ||
                   !controller.loaded ||

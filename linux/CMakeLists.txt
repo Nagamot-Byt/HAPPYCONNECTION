@@ -2,6 +2,10 @@
 cmake_minimum_required(VERSION 3.13)
 project(runner LANGUAGES CXX)
 
+# Enables `ctest` at the build root for the native runner tests (the embedded
+# RDP engine smoke test registers itself in runner/CMakeLists.txt).
+enable_testing()
+
 # The name of the executable created for the application. Change this to change
 # the on-disk name of your application.
 set(BINARY_NAME "medlink_connect")

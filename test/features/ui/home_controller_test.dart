@@ -1,11 +1,16 @@
+import 'dart:async';
+
 import 'package:fake_async/fake_async.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter_gen/gen_l10n/app_localizations_es.dart';
 import 'package:mocktail/mocktail.dart';
 import 'package:medlink_connect/features/ui/home_controller.dart';
+import 'package:medlink_connect/features/ui/server_preset_selector.dart';
 import 'package:medlink_connect/core/network_diagnostics.dart';
 import 'package:medlink_connect/core/rdp_launcher.dart';
+import 'package:medlink_connect/core/rdp_session.dart';
+import 'package:medlink_connect/core/connection_attempt.dart';
 import 'package:medlink_connect/core/connection_workflow_service.dart';
 import 'package:medlink_connect/core/exceptions.dart';
 import 'package:medlink_connect/core/route_manager.dart';
@@ -25,6 +30,73 @@ class MockWifiManager extends Mock implements WifiManager {}
 
 class MockSettingsStorage extends Mock implements SettingsStorage {}
 
+class FakeRdpSession implements RdpSession {
+  FakeRdpSession({required this.available});
+
+  final bool available;
+
+  @override
+  Future<bool> isAvailable() async => available;
+
+  @override
+  Stream<RdpSessionEvent> get events => const Stream.empty();
+
+  @override
+  Stream<RdpClipboardEvent> get clipboard => const Stream.empty();
+
+  @override
+  Future<void> setClipboard({
+    required int sessionId,
+    required String text,
+  }) async {}
+
+  @override
+  Future<RdpSessionHandle> createSession() async =>
+      const RdpSessionHandle(sessionId: 1, textureId: 1);
+
+  @override
+  Future<void> connect({
+    required int sessionId,
+    required RdpSessionRequest request,
+    String password = '',
+    bool ignoreCertificate = false,
+    String trustedFingerprint = '',
+    int width = 1280,
+    int height = 720,
+  }) async {}
+
+  @override
+  Future<void> disconnect({required int sessionId}) async {}
+
+  @override
+  Future<void> destroySession({required int sessionId}) async {}
+
+  @override
+  Future<void> dispose() async {}
+
+  @override
+  Future<void> sendKey({
+    required int sessionId,
+    required int flags,
+    required int scancode,
+  }) async {}
+
+  @override
+  Future<void> sendMouse({
+    required int sessionId,
+    required int flags,
+    required int x,
+    required int y,
+  }) async {}
+
+  @override
+  Future<void> sendUnicode({
+    required int sessionId,
+    required int flags,
+    required int codepoint,
+  }) async {}
+}
+
 void _stubWorkflowConnect(
   MockConnectionWorkflowService service,
   Stream<WorkflowState> Function() stream,
@@ -41,6 +113,7 @@ void _stubWorkflowConnect(
         resolvedPort: 3389,
         rdpProfile: 'adaptive',
         wifiPassword: '',
+        attempt: any(named: 'attempt'),
         onSelectServer: any(named: 'onSelectServer'),
         onSplitTunnelEnabled: any(named: 'onSplitTunnelEnabled'),
         onSplitTunnelRolledBack: any(named: 'onSplitTunnelRolledBack'),
@@ -114,6 +187,74 @@ void main() {
       debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
       expect(controller.wifiSupported, isFalse);
       expect(controller.rdpProfileSupported, isFalse);
+    });
+
+    test('embedded RDP support follows the native session capability',
+        () async {
+      when(() => mockSettingsStorage.pendingSplitTunnelCleanup)
+          .thenReturn(null);
+      when(() => mockWifiManager.scanNetworks()).thenAnswer((_) async => []);
+      when(() => mockWifiManager.getCurrentConnectionInfo()).thenAnswer(
+        (_) async => const WifiConnectionInfo(
+          ssid: 'HUV_WIFI',
+          interfaceName: 'wlan0',
+          gateway: '192.168.1.1',
+        ),
+      );
+
+      final embedded = HomeController(
+        settings: mockSettingsStorage,
+        wifiManager: mockWifiManager,
+        routeManager: mockRouteManager,
+        networkDiagnostics: mockNetworkDiagnostics,
+        rdpLauncher: mockRdpLauncher,
+        rdpSession: FakeRdpSession(available: true),
+        workflowService: mockWorkflowService,
+        l10n: AppLocalizationsEs(),
+      );
+      addTearDown(embedded.dispose);
+
+      await embedded.init();
+      await pumpEventQueue();
+
+      expect(embedded.embeddedRdpSupported, isTrue);
+      verifyNever(() => mockRdpLauncher.ensureRdpClientInstalled());
+    });
+
+    test('missing embedded engine does not install a client at startup',
+        () async {
+      when(() => mockSettingsStorage.pendingSplitTunnelCleanup)
+          .thenReturn(null);
+      when(() => mockWifiManager.scanNetworks()).thenAnswer((_) async => []);
+      when(() => mockWifiManager.getCurrentConnectionInfo()).thenAnswer(
+        (_) async => const WifiConnectionInfo(
+          ssid: 'HUV_WIFI',
+          interfaceName: 'wlan0',
+          gateway: '192.168.1.1',
+        ),
+      );
+      when(() => mockRdpLauncher.isRdpClientAvailable())
+          .thenAnswer((_) async => false);
+      when(() => mockRdpLauncher.ensureRdpClientInstalled())
+          .thenAnswer((_) async => true);
+
+      final external = HomeController(
+        settings: mockSettingsStorage,
+        wifiManager: mockWifiManager,
+        routeManager: mockRouteManager,
+        networkDiagnostics: mockNetworkDiagnostics,
+        rdpLauncher: mockRdpLauncher,
+        rdpSession: FakeRdpSession(available: false),
+        workflowService: mockWorkflowService,
+        l10n: AppLocalizationsEs(),
+      );
+      addTearDown(external.dispose);
+
+      await external.init();
+      await pumpEventQueue();
+
+      expect(external.embeddedRdpSupported, isFalse);
+      verifyNever(() => mockRdpLauncher.ensureRdpClientInstalled());
     });
 
     test('runDiagnostics pings the configured hospital gateway', () async {
@@ -270,6 +411,7 @@ void main() {
             candidateHosts: const ['10.0.0.2'],
             rdpProfile: 'adaptive',
             wifiPassword: '',
+            attempt: any(named: 'attempt'),
             onSelectServer: any(named: 'onSelectServer'),
             onSplitTunnelEnabled: any(named: 'onSplitTunnelEnabled'),
             onSplitTunnelRolledBack: any(named: 'onSplitTunnelRolledBack'),
@@ -298,6 +440,7 @@ void main() {
             candidateHosts: const ['10.0.0.2'],
             rdpProfile: 'adaptive',
             wifiPassword: '',
+            attempt: any(named: 'attempt'),
             onSelectServer: any(named: 'onSelectServer'),
             onSplitTunnelEnabled: any(named: 'onSplitTunnelEnabled'),
             onSplitTunnelRolledBack: any(named: 'onSplitTunnelRolledBack'),
@@ -411,6 +554,7 @@ void main() {
             resolvedPort: 3389,
             rdpProfile: 'adaptive',
             wifiPassword: '',
+            attempt: any(named: 'attempt'),
             onSelectServer: any(named: 'onSelectServer'),
             onSplitTunnelEnabled: any(named: 'onSplitTunnelEnabled'),
             onSplitTunnelRolledBack: any(named: 'onSplitTunnelRolledBack'),
@@ -470,6 +614,7 @@ void main() {
             resolvedPort: 3389,
             rdpProfile: 'adaptive',
             wifiPassword: '',
+            attempt: any(named: 'attempt'),
             onSelectServer: any(named: 'onSelectServer'),
             onSplitTunnelEnabled: any(named: 'onSplitTunnelEnabled'),
             onSplitTunnelRolledBack: any(named: 'onSplitTunnelRolledBack'),
@@ -594,6 +739,7 @@ void main() {
             resolvedPort: 3389,
             rdpProfile: 'adaptive',
             wifiPassword: '',
+            attempt: any(named: 'attempt'),
             onSelectServer: any(named: 'onSelectServer'),
             onSplitTunnelEnabled: any(named: 'onSplitTunnelEnabled'),
             onSplitTunnelRolledBack: any(named: 'onSplitTunnelRolledBack'),
@@ -617,6 +763,7 @@ void main() {
             resolvedPort: 3389,
             rdpProfile: 'adaptive',
             wifiPassword: '',
+            attempt: any(named: 'attempt'),
             onSelectServer: any(named: 'onSelectServer'),
             onSplitTunnelEnabled: any(named: 'onSplitTunnelEnabled'),
             onSplitTunnelRolledBack: any(named: 'onSplitTunnelRolledBack'),
@@ -685,6 +832,7 @@ void main() {
             resolvedPort: 3389,
             rdpProfile: 'adaptive',
             wifiPassword: '',
+            attempt: any(named: 'attempt'),
             onSelectServer: any(named: 'onSelectServer'),
             onSplitTunnelEnabled: any(named: 'onSplitTunnelEnabled'),
             onSplitTunnelRolledBack: any(named: 'onSplitTunnelRolledBack'),
@@ -967,7 +1115,7 @@ void main() {
       );
     });
 
-    test('diagnoseBestServerPreset falls back to the first configured preset',
+    test('diagnoseBestServerPreset keeps the current server when none responds',
         () async {
       controller.serverPresets = const [
         ServerPreset(
@@ -984,9 +1132,9 @@ void main() {
 
       final best = await controller.diagnoseBestServerPreset();
 
-      expect(best?.id, 'pediatrico');
+      expect(best, isNull);
       expect(
-        controller.logs.any((l) => l.contains('no respondió')),
+        controller.logs.any((l) => l.contains('Ningún servidor')),
         isTrue,
       );
       expect(
@@ -1010,7 +1158,7 @@ void main() {
 
       final best = await controller.diagnoseBestServerPreset();
 
-      expect(best?.id, 'pediatrico');
+      expect(best, isNull);
       expect(
         controller.logs.any((l) => l.contains('puerto cerrado')),
         isTrue,
@@ -1165,6 +1313,7 @@ void main() {
             resolvedPort: any(named: 'resolvedPort'),
             rdpProfile: any(named: 'rdpProfile'),
             wifiPassword: any(named: 'wifiPassword'),
+            attempt: any(named: 'attempt'),
             onSelectServer: any(named: 'onSelectServer'),
             onSplitTunnelEnabled: any(named: 'onSplitTunnelEnabled'),
             onSplitTunnelRolledBack: any(named: 'onSplitTunnelRolledBack'),
@@ -1195,6 +1344,7 @@ void main() {
             resolvedPort: 3389,
             rdpProfile: 'adaptive',
             wifiPassword: '',
+            attempt: any(named: 'attempt'),
             onSelectServer: any(named: 'onSelectServer'),
             onSplitTunnelEnabled: any(named: 'onSplitTunnelEnabled'),
             onSplitTunnelRolledBack: any(named: 'onSplitTunnelRolledBack'),
@@ -1233,6 +1383,7 @@ void main() {
             resolvedPort: any(named: 'resolvedPort'),
             rdpProfile: any(named: 'rdpProfile'),
             wifiPassword: any(named: 'wifiPassword'),
+            attempt: any(named: 'attempt'),
             onSelectServer: any(named: 'onSelectServer'),
             onSplitTunnelEnabled: any(named: 'onSplitTunnelEnabled'),
             onSplitTunnelRolledBack: any(named: 'onSplitTunnelRolledBack'),
@@ -1351,6 +1502,7 @@ void main() {
             resolvedPort: 3389,
             rdpProfile: 'adaptive',
             wifiPassword: '',
+            attempt: any(named: 'attempt'),
             onSelectServer: any(named: 'onSelectServer'),
             onSplitTunnelEnabled: any(named: 'onSplitTunnelEnabled'),
             onSplitTunnelRolledBack: any(named: 'onSplitTunnelRolledBack'),
@@ -1377,6 +1529,7 @@ void main() {
             resolvedPort: 3389,
             rdpProfile: 'adaptive',
             wifiPassword: '',
+            attempt: any(named: 'attempt'),
             onSelectServer: any(named: 'onSelectServer'),
             onSplitTunnelEnabled: any(named: 'onSplitTunnelEnabled'),
             onSplitTunnelRolledBack: any(named: 'onSplitTunnelRolledBack'),
@@ -1421,6 +1574,7 @@ void main() {
             candidateHosts: const ['10.0.0.2'],
             rdpProfile: 'adaptive',
             wifiPassword: '',
+            attempt: any(named: 'attempt'),
             onSelectServer: any(named: 'onSelectServer'),
             onSplitTunnelEnabled: any(named: 'onSplitTunnelEnabled'),
             onSplitTunnelRolledBack: any(named: 'onSplitTunnelRolledBack'),
@@ -1475,6 +1629,7 @@ void main() {
             resolvedPort: 3389,
             rdpProfile: 'adaptive',
             wifiPassword: '',
+            attempt: any(named: 'attempt'),
             onSelectServer: any(named: 'onSelectServer'),
             onSplitTunnelEnabled: any(named: 'onSplitTunnelEnabled'),
             onSplitTunnelRolledBack: any(named: 'onSplitTunnelRolledBack'),
@@ -1582,6 +1737,7 @@ void main() {
             resolvedPort: 3389,
             rdpProfile: 'adaptive',
             wifiPassword: '',
+            attempt: any(named: 'attempt'),
             onSelectServer: any(named: 'onSelectServer'),
             onSplitTunnelEnabled: any(named: 'onSplitTunnelEnabled'),
             onSplitTunnelRolledBack: any(named: 'onSplitTunnelRolledBack'),
@@ -2026,5 +2182,71 @@ void main() {
       expect(controller.guidanceIsError, isTrue);
       expect(controller.wifiPasswordCtrl.text, isEmpty);
     });
+  });
+
+  test('catalogFromJson parses a deployment override', () {
+    final presets = ServerPresetSelector.catalogFromJson(
+      '[{"id":"sede","label":"Sede norte","host":"rdp.sede.huv","port":3390}]',
+      AppLocalizationsEs(),
+    );
+
+    expect(presets, isNotNull);
+    expect(presets!.single.id, 'sede');
+    expect(presets.single.host, 'rdp.sede.huv');
+    expect(presets.single.port, 3390);
+  });
+
+  test('catalogFromJson ignores invalid overrides', () {
+    expect(
+        ServerPresetSelector.catalogFromJson('no-json', AppLocalizationsEs()),
+        isNull);
+    expect(ServerPresetSelector.catalogFromJson('[]', AppLocalizationsEs()),
+        isNull);
+  });
+
+  test('cancelConnection aborts the running attempt and keeps the UI usable',
+      () async {
+    controller.rdpHostCtrl.text = '10.0.0.100';
+    controller.gatewayCtrl.text = '192.168.1.1';
+    controller.ifaceCtrl.text = 'Wi-Fi';
+    final started = Completer<ConnectionAttempt>();
+    when(() => mockWorkflowService.connect(
+          subnets: any(named: 'subnets'),
+          host: any(named: 'host'),
+          user: any(named: 'user'),
+          domain: any(named: 'domain'),
+          selectedWifi: any(named: 'selectedWifi'),
+          gateway: any(named: 'gateway'),
+          iface: any(named: 'iface'),
+          resolvedPort: any(named: 'resolvedPort'),
+          rdpProfile: any(named: 'rdpProfile'),
+          wifiPassword: any(named: 'wifiPassword'),
+          attempt: any(named: 'attempt'),
+          onSelectServer: any(named: 'onSelectServer'),
+          onSplitTunnelEnabled: any(named: 'onSplitTunnelEnabled'),
+          onSplitTunnelRolledBack: any(named: 'onSplitTunnelRolledBack'),
+          onSplitTunnelUnavailable: any(named: 'onSplitTunnelUnavailable'),
+        )).thenAnswer((invocation) async* {
+      final attempt = invocation.namedArguments[#attempt] as ConnectionAttempt;
+      started.complete(attempt);
+      await attempt.whenCancelled;
+      yield const WorkflowState(
+        step: ConnectionStep.idle,
+        logMessage: 'Conexión cancelada.',
+        isFinished: true,
+        isCancelled: true,
+      );
+    });
+
+    final running = controller.connect();
+    await started.future;
+    expect(controller.canCancelConnection, isTrue);
+
+    controller.cancelConnection();
+    await running;
+
+    expect(controller.busy, isFalse);
+    expect(controller.canCancelConnection, isFalse);
+    expect(controller.guidanceTitle, 'Conexión cancelada');
   });
 }

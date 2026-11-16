@@ -12,11 +12,13 @@ import 'package:medlink_connect/features/ui/widgets/connection_step_indicator.da
 import 'package:medlink_connect/core/network_diagnostics.dart';
 import 'package:medlink_connect/core/route_manager.dart';
 import 'package:medlink_connect/core/rdp_launcher.dart';
+import 'package:medlink_connect/core/rdp_session.dart';
 import 'package:medlink_connect/core/wifi_manager.dart';
 import 'package:medlink_connect/core/settings_storage.dart';
 import 'package:medlink_connect/core/connection_workflow_service.dart';
 import 'package:medlink_connect/core/injection.dart';
 import 'package:medlink_connect/core/theme_controller.dart';
+import 'package:medlink_connect/features/rdp_session/rdp_session_screen.dart';
 
 class HomeScreen extends StatelessWidget {
   const HomeScreen({super.key});
@@ -33,6 +35,8 @@ class HomeScreen extends StatelessWidget {
         routeManager: getIt<RouteManager>(),
         networkDiagnostics: getIt<NetworkDiagnostics>(),
         rdpLauncher: getIt<RdpLauncher>(),
+        rdpSession:
+            getIt.isRegistered<RdpSession>() ? getIt<RdpSession>() : null,
         workflowService: getIt<ConnectionWorkflowService>(),
         l10n: AppLocalizations.of(context)!,
       )..init(),
@@ -41,8 +45,62 @@ class HomeScreen extends StatelessWidget {
   }
 }
 
-class _HomeScreenContent extends StatelessWidget {
+class _HomeScreenContent extends StatefulWidget {
   const _HomeScreenContent();
+
+  @override
+  State<_HomeScreenContent> createState() => _HomeScreenContentState();
+}
+
+class _HomeScreenContentState extends State<_HomeScreenContent> {
+  HomeController? _controller;
+  bool _navigating = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _controller = context.read<HomeController>();
+    _controller!.addListener(_handleControllerChange);
+  }
+
+  @override
+  void dispose() {
+    _controller?.removeListener(_handleControllerChange);
+    super.dispose();
+  }
+
+  void _handleControllerChange() {
+    final controller = _controller;
+    final request = controller?.pendingSession;
+    if (request == null || _navigating) return;
+
+    _navigating = true;
+    controller!.consumePendingSession();
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
+      try {
+        if (!mounted) return;
+        await Navigator.of(context).push(
+          MaterialPageRoute<void>(
+            builder: (_) => RdpSessionScreen(
+              request: request,
+              sessionFactory: getIt.isRegistered<RdpSession>()
+                  ? () => getIt<RdpSession>()
+                  : null,
+              settings: getIt.isRegistered<SettingsStorage>()
+                  ? getIt<SettingsStorage>()
+                  : null,
+            ),
+          ),
+        );
+      } finally {
+        if (mounted) {
+          controller.consumePendingSession();
+          await controller.disconnect();
+        }
+        _navigating = false;
+      }
+    });
+  }
 
   @override
   Widget build(BuildContext context) {

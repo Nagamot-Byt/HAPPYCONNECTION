@@ -24,6 +24,16 @@ gboolean run_privileged(const std::vector<std::string>& args,
                         gint* exit_code);
 
 /**
+ * Same as run_privileged but aborts the child after `timeout_seconds` when
+ * the system `timeout` utility is available.
+ */
+gboolean run_privileged_timeout(const std::vector<std::string>& args,
+                                guint timeout_seconds,
+                                gchar** stdout_out,
+                                gchar** stderr_out,
+                                gint* exit_code);
+
+/**
  * Returns true when the current process runs as root.
  */
 gboolean process_is_root();

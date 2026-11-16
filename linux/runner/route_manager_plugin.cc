@@ -12,6 +12,11 @@
 
 namespace {
 
+// A route command must never outlive the connection attempt. `timeout`
+// reports 124 when the child was killed, which is surfaced as a distinct
+// error so the UI does not wait on a polkit dialog forever.
+constexpr guint kRouteCommandTimeoutSeconds = 30;
+
 struct TrackedRoute {
   std::string destination;
   std::string gateway;
@@ -202,10 +207,10 @@ bool delete_route_exact(const std::string& destination,
   gchar* out = nullptr;
   gchar* err = nullptr;
   gint exit_code = 0;
-  const gboolean ran = run_privileged(
+  const gboolean ran = run_privileged_timeout(
       {"ip", "route", "del", destination, "via", gateway, "dev",
        interface_name},
-      &out, &err, &exit_code);
+      kRouteCommandTimeoutSeconds, &out, &err, &exit_code);
   g_free(out);
   g_free(err);
   return ran && exit_code == 0;
@@ -230,6 +235,14 @@ bool has_invalid_chars(const gchar* value) {
     if (*p < 0x20 || *p == 0x7f || *p == '\'') return true;
   }
   return false;
+}
+
+std::string command_error_detail(gint exit_code, const gchar* stderr_text) {
+  if (exit_code == 124) {
+    return "la operación excedió el tiempo máximo (¿diálogo de permisos sin "
+           "respuesta?)";
+  }
+  return stderr_text && *stderr_text ? stderr_text : "desconocido";
 }
 
 FlMethodResponse* error_response(const gchar* code, const std::string& message) {
@@ -278,12 +291,12 @@ FlMethodResponse* handle_add_route(const gchar* dest,
   gchar* out = nullptr;
   gchar* err = nullptr;
   gint exit_code = 0;
-  const gboolean ran = run_privileged(
-      {"ip", "route", "add", dest, "via", gw, "dev", iface}, &out, &err,
-      &exit_code);
+  const gboolean ran = run_privileged_timeout(
+      {"ip", "route", "add", dest, "via", gw, "dev", iface},
+      kRouteCommandTimeoutSeconds, &out, &err, &exit_code);
   g_free(out);
   if (!ran || exit_code != 0) {
-    const std::string detail = err && *err ? err : "desconocido";
+    const std::string detail = command_error_detail(exit_code, err);
     g_free(err);
     return error_response("error_comando",
                           std::string("Error al agregar ruta ") + dest + ": " +
@@ -414,12 +427,12 @@ FlMethodResponse* handle_enable_split_tunnel(
     gchar* out = nullptr;
     gchar* err = nullptr;
     gint exit_code = 0;
-    const gboolean ran = run_privileged(
+    const gboolean ran = run_privileged_timeout(
         {"ip", "route", "add", dest, "via", gateway, "dev", interface_name},
-        &out, &err, &exit_code);
+        kRouteCommandTimeoutSeconds, &out, &err, &exit_code);
     g_free(out);
     if (!ran || exit_code != 0 || !route_exists(dest, gateway, interface_name)) {
-      const std::string detail = err && *err ? err : "desconocido";
+      const std::string detail = command_error_detail(exit_code, err);
       g_free(err);
 
       for (const auto& previous : added_now) {

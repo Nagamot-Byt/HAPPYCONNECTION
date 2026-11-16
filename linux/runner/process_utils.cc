@@ -125,4 +125,19 @@ gboolean run_privileged(const std::vector<std::string>& args,
   return spawn_argv(pkexec_args, stdout_out, stderr_out, exit_code);
 }
 
+gboolean run_privileged_timeout(const std::vector<std::string>& args,
+                                guint timeout_seconds,
+                                gchar** stdout_out,
+                                gchar** stderr_out,
+                                gint* exit_code) {
+  if (timeout_seconds == 0 || g_find_program_in_path("timeout") == nullptr) {
+    return run_privileged(args, stdout_out, stderr_out, exit_code);
+  }
+
+  std::vector<std::string> wrapped{"timeout",
+                                   std::to_string(timeout_seconds)};
+  wrapped.insert(wrapped.end(), args.begin(), args.end());
+  return run_privileged(wrapped, stdout_out, stderr_out, exit_code);
+}
+
 gboolean process_is_root() { return geteuid() == 0; }

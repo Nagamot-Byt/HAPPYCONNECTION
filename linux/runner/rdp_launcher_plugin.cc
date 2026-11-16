@@ -1,8 +1,11 @@
 #include "rdp_launcher_plugin.h"
 
+#include <gio/gio.h>
 #include <glib.h>
+#include <glib/gstdio.h>
 
 #include <string>
+#include <vector>
 
 #include "process_utils.h"
 
@@ -26,6 +29,140 @@ bool scheme_handler_exists(const gchar* scheme) {
   g_free(out);
   g_free(err);
   return found;
+}
+
+bool rdp_client_available() {
+  return binary_in_path("xdg-open") &&
+         (scheme_handler_exists("rdp") || scheme_handler_exists("ms-rd-web"));
+}
+
+bool run_quiet(const std::vector<std::string>& args) {
+  gchar* out = nullptr;
+  gchar* err = nullptr;
+  gint exit_code = -1;
+  const gboolean ran = run_program(args, &out, &err, &exit_code);
+  g_free(out);
+  g_free(err);
+  return ran && exit_code == 0;
+}
+
+// Registers a FreeRDP based handler for rdp:// URIs. Used when a package
+// manager installed xfreerdp but no desktop scheme handler was registered.
+//
+// Debian/Ubuntu ship the FreeRDP 3 client as `xfreerdp3`, while older releases
+// and other distributions use `xfreerdp`. Only checking the old name made this
+// fallback fail on a system that did have FreeRDP installed.
+bool register_freerdp_handler() {
+  const gchar* client = nullptr;
+  if (binary_in_path("xfreerdp3")) {
+    client = "xfreerdp3";
+  } else if (binary_in_path("xfreerdp")) {
+    client = "xfreerdp";
+  }
+
+  const gchar* home = g_get_home_dir();
+  if (!home || client == nullptr) return false;
+
+  g_autofree gchar* app_dir = g_build_filename(
+      home, ".local", "share", "applications", nullptr);
+  if (g_mkdir_with_parents(app_dir, 0755) != 0) return false;
+
+  g_autofree gchar* handler_dir = g_build_filename(
+      home, ".local", "share", "medlink-connect", nullptr);
+  if (g_mkdir_with_parents(handler_dir, 0755) != 0) return false;
+
+  g_autofree gchar* script =
+      g_build_filename(handler_dir, "rdp-handler.sh", nullptr);
+  const std::string script_contents =
+      "#!/bin/sh\n"
+      "uri=\"$1\"\n"
+      "case \"$uri\" in\n"
+      "  rdp://*) rest=\"${uri#rdp://}\" ;;\n"
+      "  ms-rd-web://*) rest=\"${uri#ms-rd-web://}\" ;;\n"
+      "  *) rest=\"$uri\" ;;\n"
+      "esac\n"
+      "rest=\"${rest%/}\"\n"
+      "authority=\"${rest%%/*}\"\n"
+      "case \"$authority\" in\n"
+      "  *@*) userinfo=\"${authority%@*}\"; hostport=\"${authority##*@}\" ;;\n"
+      "  *) userinfo=\"\"; hostport=\"$authority\" ;;\n"
+      "esac\n"
+      "host=\"${hostport%%:*}\"\n"
+      "port=\"${hostport##*:}\"\n"
+      "[ \"$port\" = \"$host\" ] && port=3389\n"
+      "domain=\"\"\n"
+      "user=\"$userinfo\"\n"
+      "case \"$userinfo\" in\n"
+      "  *%5C*) domain=\"${userinfo%%%5C*}\"; user=\"${userinfo#*%5C}\" ;;\n"
+      "  *\\\\*) domain=\"${userinfo%%\\\\*}\"; user=\"${userinfo#*\\\\}\" ;;\n"
+      "esac\n"
+      "set -- /v:\"$host:$port\"\n"
+      "[ -n \"$user\" ] && set -- \"$@\" /u:\"$user\"\n"
+      "[ -n \"$domain\" ] && set -- \"$@\" /d:\"$domain\"\n"
+      "exec " +
+      std::string(client) +
+      " \"$@\"\n";
+  if (!g_file_set_contents(script, script_contents.c_str(), -1, nullptr)) {
+    return false;
+  }
+  g_chmod(script, 0755);
+
+  g_autofree gchar* desktop =
+      g_build_filename(app_dir, "medlink-connect-freerdp.desktop", nullptr);
+  g_autofree gchar* desktop_contents = g_strdup_printf(
+      "[Desktop Entry]\n"
+      "Type=Application\n"
+      "Name=FreeRDP (MedLink Connect)\n"
+      "Exec=\"%s\" %%u\n"
+      "MimeType=x-scheme-handler/rdp;\n"
+      "NoDisplay=true\n",
+      script);
+  if (!g_file_set_contents(desktop, desktop_contents, -1, nullptr)) {
+    return false;
+  }
+
+  run_quiet({"update-desktop-database", app_dir});
+  const gboolean ok = run_quiet({"xdg-mime", "default",
+                                 "medlink-connect-freerdp.desktop",
+                                 "x-scheme-handler/rdp"});
+  return ok && scheme_handler_exists("rdp");
+}
+
+// Installs an RDP client through the available package manager. Returns true
+// when a usable rdp:// handler exists afterwards.
+bool install_rdp_client() {
+  std::vector<std::string> install;
+  if (binary_in_path("apt-get")) {
+    install = {"env", "DEBIAN_FRONTEND=noninteractive", "apt-get", "install",
+               "-y", "remmina", "remmina-plugin-rdp"};
+  } else if (binary_in_path("dnf")) {
+    install = {"dnf", "install", "-y", "remmina"};
+  } else if (binary_in_path("yum")) {
+    install = {"yum", "install", "-y", "remmina"};
+  } else if (binary_in_path("zypper")) {
+    install = {"zypper", "--non-interactive", "install", "remmina"};
+  } else if (binary_in_path("pacman")) {
+    install = {"pacman", "-S", "--noconfirm", "remmina"};
+  } else {
+    return false;
+  }
+
+  gchar* out = nullptr;
+  gchar* err = nullptr;
+  gint exit_code = -1;
+  run_privileged_timeout(install, 300, &out, &err, &exit_code);
+  g_free(out);
+  g_free(err);
+
+  // Some package managers install Remmina without making it the default
+  // rdp:// handler, so register it explicitly for the current user.
+  if (binary_in_path("remmina")) {
+    run_quiet(
+        {"xdg-mime", "default", "remmina.desktop", "x-scheme-handler/rdp"});
+  }
+
+  if (rdp_client_available()) return true;
+  return register_freerdp_handler() || rdp_client_available();
 }
 
 bool has_control_chars(const gchar* value) {
@@ -154,13 +291,29 @@ FlMethodResponse* handle_launch_rdp(FlValue* args) {
 }
 
 FlMethodResponse* handle_is_rdp_client_available() {
-  if (binary_in_path("xdg-open") &&
-      (scheme_handler_exists("rdp") || scheme_handler_exists("ms-rd-web"))) {
-    return FL_METHOD_RESPONSE(
-        fl_method_success_response_new(fl_value_new_bool(TRUE)));
-  }
-  return FL_METHOD_RESPONSE(
-      fl_method_success_response_new(fl_value_new_bool(FALSE)));
+  return FL_METHOD_RESPONSE(fl_method_success_response_new(
+      fl_value_new_bool(rdp_client_available() ? TRUE : FALSE)));
+}
+
+void ensure_client_thread(GTask* task, gpointer source, gpointer task_data,
+                          GCancellable* cancellable) {
+  (void)source;
+  (void)task_data;
+  (void)cancellable;
+  const bool installed = rdp_client_available() || install_rdp_client();
+  g_task_return_boolean(task, installed ? TRUE : FALSE);
+}
+
+void ensure_client_finished(GObject* source, GAsyncResult* result,
+                            gpointer user_data) {
+  (void)source;
+  auto* method_call = FL_METHOD_CALL(user_data);
+  const gboolean installed = g_task_propagate_boolean(G_TASK(result), nullptr);
+  FlMethodResponse* response = FL_METHOD_RESPONSE(
+      fl_method_success_response_new(fl_value_new_bool(installed)));
+  fl_method_call_respond(method_call, response, nullptr);
+  g_object_unref(response);
+  g_object_unref(method_call);
 }
 
 void method_call_handler(FlMethodChannel* channel,
@@ -172,6 +325,18 @@ void method_call_handler(FlMethodChannel* channel,
   const gchar* method = fl_method_call_get_name(method_call);
   FlValue* args = fl_method_call_get_args(method_call);
   FlMethodResponse* response = nullptr;
+
+  if (g_strcmp0(method, "ensureRdpClientInstalled") == 0) {
+    // Package installation can block for minutes, so run it off the platform
+    // thread and reply through the task callback instead of spawning
+    // synchronously here.
+    g_object_ref(method_call);
+    GTask* task =
+        g_task_new(nullptr, nullptr, ensure_client_finished, method_call);
+    g_task_run_in_thread(task, ensure_client_thread);
+    g_object_unref(task);
+    return;
+  }
 
   if (g_strcmp0(method, "preLaunch") == 0) {
     response = handle_pre_launch();

@@ -3,8 +3,8 @@ import FlutterMacOS
 import Network
 import SystemConfiguration
 
-/// Helper: run a shell command synchronously and capture output + exit code
-func runShellSync(_ command: String) -> (exitCode: Int32, output: String) {
+/// Helper: run a shell command synchronously with a timeout and capture output + exit code
+func runShellSync(_ command: String, timeoutSeconds: TimeInterval = 15) -> (exitCode: Int32, output: String) {
   let task = Process()
   let pipe = Pipe()
   task.launchPath = "/bin/sh"
@@ -20,8 +20,32 @@ func runShellSync(_ command: String) -> (exitCode: Int32, output: String) {
   } catch {
     return (127, "Fallo al lanzar proceso: \(error.localizedDescription)")
   }
+
+  let lock = NSLock()
+  var timedOut = false
+  let timer = DispatchSource.makeTimerSource(queue: DispatchQueue.global(qos: .utility))
+  timer.schedule(deadline: .now() + timeoutSeconds)
+  timer.setEventHandler {
+    if task.isRunning {
+      lock.lock()
+      timedOut = true
+      lock.unlock()
+      task.terminate()
+    }
+  }
+  timer.resume()
+
   let data = pipe.fileHandleForReading.readDataToEndOfFile()
   task.waitUntilExit()
+  timer.cancel()
+
+  lock.lock()
+  let didTimeout = timedOut
+  lock.unlock()
+  if didTimeout {
+    return (124, "Tiempo de espera agotado al ejecutar comando.")
+  }
+
   let output = String(data: data, encoding: .utf8) ?? ""
   return (task.terminationStatus, output.trimmingCharacters(in: .whitespacesAndNewlines))
 }
@@ -38,7 +62,8 @@ func matches(_ value: String, _ pattern: String) -> Bool {
 }
 
 func isSafeHost(_ value: String) -> Bool {
-  return matches(value, "^[A-Za-z0-9._:%-]+$")
+  return !value.isEmpty && value.count <= 253 && !value.hasPrefix("-") &&
+    matches(value, "^[A-Za-z0-9._:%-]+$")
 }
 
 func isSafeCIDR(_ value: String) -> Bool {
@@ -117,9 +142,14 @@ class NetworkDiagnosticsPlugin {
 
       case "ping":
         var host = "8.8.8.8"
-        if let args = call.arguments as? [String: Any],
-           let h = args["host"] as? String {
-          host = h
+        var probePort: UInt16 = 3389
+        if let args = call.arguments as? [String: Any] {
+          if let h = args["host"] as? String {
+            host = h
+          }
+          if let p = args["port"] as? Int, p > 0, p <= 65535 {
+            probePort = UInt16(p)
+          }
         }
         guard isSafeHost(host) else {
           result(FlutterError(code: "argumento_invalido",
@@ -129,7 +159,6 @@ class NetworkDiagnosticsPlugin {
         }
         // Network.framework does not expose raw ICMP to sandboxed apps.
         // Probe the RDP port instead so the latency matches the actual service.
-        let probePort: UInt16 = 3389
         let connection = NWConnection(
           host: NWEndpoint.Host(host),
           port: NWEndpoint.Port(rawValue: probePort)!,
@@ -174,6 +203,7 @@ class NetworkDiagnosticsPlugin {
       case "checkTcpPort":
         guard let args = call.arguments as? [String: Any],
               let host = args["host"] as? String,
+              isSafeHost(host),
               let port = args["port"] as? Int,
               port > 0, port <= 65535 else {
           result(FlutterError(code: "argumento_invalido", message: "Host o puerto inválido", details: nil))
@@ -228,116 +258,24 @@ class NetworkDiagnosticsPlugin {
 
 // MARK: - Route Manager Plugin
 class RouteManagerPlugin {
-  private static var trackedRoutes: [String] = []
-
   static func register(with controller: FlutterViewController) {
     let channel = FlutterMethodChannel(
       name: "com.medlinkconnect/route_manager",
       binaryMessenger: controller.engine.binaryMessenger
     )
     channel.setMethodCallHandler { call, result in
-      let privilegedMethods = [
-        "addRoute",
-        "enableSplitTunnel",
-      ]
-      if privilegedMethods.contains(call.method) {
+      switch call.method {
+      case "addRoute", "enableSplitTunnel":
         result(FlutterError(
           code: "no_soportado",
           message: "macOS requiere un helper privilegiado (SMAppService) para modificar rutas. "
             + "El split tunnel no está disponible en esta compilación.",
           details: nil))
-        return
-      }
-      switch call.method {
-      case "addRoute":
-        guard let args = call.arguments as? [String: Any],
-              let dest = args["destinationCidr"] as? String,
-              let gw = args["gateway"] as? String,
-              let iface = args["interfaceName"] as? String else {
-          result(FlutterError(code: "argumento_invalido",
-                              message: "Faltan parámetros",
-                              details: nil))
-          return
-        }
-        guard isSafeCIDR(dest), isSafeIPv4(gw), isSafeInterface(iface) else {
-          result(FlutterError(code: "argumento_invalido",
-                              message: "Parámetros de ruta inválidos",
-                              details: nil))
-          return
-        }
-        guard isRootOrAdmin() else {
-          result(FlutterError(code: "permiso_denegado",
-                              message: "Requiere sudo para cambiar rutas.",
-                              details: nil))
-          return
-        }
-        let cmd = "/sbin/route -n add \(dest) \(gw) -ifscope \(iface) 2>&1"
-        let r = runShellSync(cmd)
-        if r.exitCode != 0 {
-          let fallback = "/sbin/route -n add \(dest) \(gw) 2>&1"
-          let r2 = runShellSync(fallback)
-          if r2.exitCode != 0 {
-            result(FlutterError(code: "error_comando",
-                                message: "Error al agregar ruta: \(r.output.isEmpty ? r2.output : r.output)",
-                                details: nil))
-            return
-          }
-        }
-        result("Ruta \(dest) agregada exitosamente.")
 
       case "removeRoute":
         result("La ruta no se modifica en macOS sin helper privilegiado; nada que limpiar.")
 
-      case "enableSplitTunnel":
-        guard let args = call.arguments as? [String: Any],
-              let subnets = args["hospitalSubnets"] as? [String],
-              let gw = args["gateway"] as? String,
-              let iface = args["interfaceName"] as? String else {
-          result(FlutterError(code: "argumento_invalido",
-                              message: "Se requieren hospitalSubnets, gateway, interfaceName.",
-                              details: nil))
-          return
-        }
-        guard isSafeIPv4(gw), isSafeInterface(iface),
-              subnets.allSatisfy({ isSafeCIDR($0.trimmingCharacters(in: .whitespaces)) }) else {
-          result(FlutterError(code: "argumento_invalido",
-                              message: "Parámetros de túnel inválidos",
-                              details: nil))
-          return
-        }
-        guard isRootOrAdmin() else {
-          result(FlutterError(code: "permiso_denegado",
-                              message: "Se requieren privilegios sudo.",
-                              details: nil))
-          return
-        }
-        var added: [String] = []
-        for subnet in subnets {
-          let trimmed = subnet.trimmingCharacters(in: .whitespaces)
-          guard !trimmed.isEmpty else { continue }
-          let cmd = "/sbin/route -n add \(trimmed) \(gw) -ifscope \(iface) 2>&1"
-          let r = runShellSync(cmd)
-          if r.exitCode != 0 {
-            let fallback = "/sbin/route -n add \(trimmed) \(gw) 2>&1"
-            let r2 = runShellSync(fallback)
-            if r2.exitCode != 0 {
-              // Rollback
-              for prev in added {
-                runShellSync("/sbin/route -n delete \(prev) 2>&1")
-              }
-              result(FlutterError(code: "error_tunel_dividido",
-                                  message: "Error en ruta \(trimmed). Se revirtieron los cambios.",
-                                  details: nil))
-              return
-            }
-          }
-          added.append(trimmed)
-        }
-        trackedRoutes.append(contentsOf: added)
-        result("Túnel dividido habilitado exitosamente. \(added.count) ruta(s) agregada(s).")
-
       case "disableSplitTunnel":
-        trackedRoutes.removeAll()
         result("No hay rutas de túnel dividido que limpiar en macOS.")
 
       case "getRoutes":

@@ -31,36 +31,52 @@ using MethodResultPtr = std::unique_ptr<flutter::MethodResult<EncodableValue>>;
 using MethodChannelPtr =
     std::unique_ptr<flutter::MethodChannel<EncodableValue>>;
 
+static bool IsSafeHost(const std::string& host) {
+  if (host.empty() || host.size() > 253 || host.front() == '-') {
+    return false;
+  }
+  for (unsigned char c : host) {
+    if (!std::isalnum(c) && c != '.' && c != '-' && c != '_' && c != ':') {
+      return false;
+    }
+  }
+  return true;
+}
+
 // ------------------------------------------------------------------
 //  flushDns
 // ------------------------------------------------------------------
 typedef BOOL(WINAPI* DnsFlushResolverCacheFunc)();
 
 static void HandleFlushDns(MethodResultPtr result) {
-  HMODULE dnsapi = LoadLibraryW(L"dnsapi.dll");
-  bool success = false;
-  
-  if (dnsapi) {
-    auto pDnsFlushResolverCache = (DnsFlushResolverCacheFunc)GetProcAddress(dnsapi, "DnsFlushResolverCache");
-    if (pDnsFlushResolverCache) {
-      success = pDnsFlushResolverCache();
-    }
-    FreeLibrary(dnsapi);
-  }
+  std::thread([res = std::move(result)]() mutable {
+    HMODULE dnsapi = LoadLibraryW(L"dnsapi.dll");
+    bool success = false;
 
-  // Fallback if undocumented API fails or is unavailable
-  if (!success) {
-    auto cmdRes = RunCmdSync(L"ipconfig /flushdns");
-    if (cmdRes.exit_code == 0) {
-      success = true;
+    if (dnsapi) {
+      auto pDnsFlushResolverCache =
+          (DnsFlushResolverCacheFunc)GetProcAddress(dnsapi, "DnsFlushResolverCache");
+      if (pDnsFlushResolverCache) {
+        success = pDnsFlushResolverCache();
+      }
+      FreeLibrary(dnsapi);
     }
-  }
-  
-  if (success) {
-    result->Success(EncodableValue("Caché DNS limpiada exitosamente."));
-  } else {
-    result->Error("flushdns_error", "Error al limpiar caché DNS. Intenta ejecutar la app como Administrador.");
-  }
+
+    // Fallback if undocumented API fails or is unavailable
+    if (!success) {
+      auto cmdRes = RunCmdSync(L"ipconfig /flushdns");
+      if (cmdRes.exit_code == 0) {
+        success = true;
+      }
+    }
+
+    if (success) {
+      res->Success(EncodableValue("Caché DNS limpiada exitosamente."));
+    } else {
+      res->Error("flushdns_error",
+                 "Error al limpiar caché DNS. Intenta ejecutar la app como Administrador.");
+    }
+  }).detach();
 }
 
 // ------------------------------------------------------------------
@@ -72,38 +88,40 @@ static void HandleClearCaches(MethodResultPtr result) {
     return;
   }
 
-  ULONG outBufLen = 0;
-  GetIfTable(nullptr, &outBufLen, FALSE);
-  PMIB_IFTABLE pIfTable = (PMIB_IFTABLE)malloc(outBufLen);
-  int success_count = 0;
-  int fail_count = 0;
+  std::thread([res = std::move(result)]() mutable {
+    ULONG outBufLen = 0;
+    GetIfTable(nullptr, &outBufLen, FALSE);
+    PMIB_IFTABLE pIfTable = (PMIB_IFTABLE)malloc(outBufLen);
+    int success_count = 0;
+    int fail_count = 0;
 
-  if (pIfTable != nullptr && GetIfTable(pIfTable, &outBufLen, FALSE) == NO_ERROR) {
-    for (DWORD i = 0; i < pIfTable->dwNumEntries; i++) {
-      if (FlushIpNetTable(pIfTable->table[i].dwIndex) == NO_ERROR) {
-        success_count++;
-      } else {
-        fail_count++;
+    if (pIfTable != nullptr && GetIfTable(pIfTable, &outBufLen, FALSE) == NO_ERROR) {
+      for (DWORD i = 0; i < pIfTable->dwNumEntries; i++) {
+        if (FlushIpNetTable(pIfTable->table[i].dwIndex) == NO_ERROR) {
+          success_count++;
+        } else {
+          fail_count++;
+        }
       }
+      free(pIfTable);
+    } else {
+      if (pIfTable) free(pIfTable);
+      res->Error("arp_error", "No se pudieron enumerar las interfaces.");
+      return;
     }
-    free(pIfTable);
-  } else {
-    if (pIfTable) free(pIfTable);
-    result->Error("arp_error", "No se pudieron enumerar las interfaces.");
-    return;
-  }
 
-  std::stringstream output;
-  output << "ARP cache: " << success_count << " limpiados, " << fail_count << " con error.";
-  result->Success(EncodableValue(output.str()));
+    std::stringstream output;
+    output << "ARP cache: " << success_count << " limpiados, " << fail_count << " con error.";
+    res->Success(EncodableValue(output.str()));
+  }).detach();
 }
 
 // ------------------------------------------------------------------
 //  ping
 // ------------------------------------------------------------------
 static void HandlePing(const std::string& host, MethodResultPtr result) {
-  if (host.empty()) {
-    result->Error("argumento_invalido", "Host no especificado");
+  if (!IsSafeHost(host)) {
+    result->Error("argumento_invalido", "Host inválido o no especificado");
     return;
   }
 
@@ -172,8 +190,8 @@ static void HandleCheckTcpPort(
     const std::string& host,
     int port,
     MethodResultPtr result) {
-  if (host.empty()) {
-    result->Error("argumento_invalido", "Host no especificado");
+  if (!IsSafeHost(host)) {
+    result->Error("argumento_invalido", "Host inválido o no especificado");
     return;
   }
   if (port <= 0 || port > 65535) {

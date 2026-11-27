@@ -13,6 +13,13 @@ fileprivate func runShellSync(_ command: String) -> (exitCode: Int32, output: St
   return (127, "Shell no disponible en iOS sandboxed; se usan APIs nativas.")
 }
 
+fileprivate func isSafeHost(_ value: String) -> Bool {
+  guard !value.isEmpty, value.count <= 253, !value.hasPrefix("-") else {
+    return false
+  }
+  return value.range(of: "^[A-Za-z0-9._:%-]+$", options: .regularExpression) != nil
+}
+
 fileprivate func percentEncode(_ value: String) -> String {
   var allowed = CharacterSet.alphanumerics
   allowed.insert(charactersIn: "-._~")
@@ -63,14 +70,22 @@ fileprivate class NetworkDiagnosticsPlugin {
 
       case "ping":
         var host = "8.8.8.8"
-        if let args = call.arguments as? [String: Any],
-           let h = args["host"] as? String {
-          host = h
+        var probePort: UInt16 = 3389
+        if let args = call.arguments as? [String: Any] {
+          if let h = args["host"] as? String {
+            host = h
+          }
+          if let p = args["port"] as? Int, p > 0, p <= 65535 {
+            probePort = UInt16(p)
+          }
+        }
+        guard isSafeHost(host) else {
+          result(FlutterError(code: "argumento_invalido", message: "Host contiene caracteres no permitidos", details: nil))
+          return
         }
         // Network.framework does not expose raw ICMP to sandboxed apps.
         // Probe the RDP port instead of an arbitrary web port so the result
         // matches the service the app is actually trying to reach.
-        let probePort: UInt16 = 3389
         let connection = NWConnection(
           host: NWEndpoint.Host(host),
           port: NWEndpoint.Port(rawValue: probePort)!,
@@ -112,6 +127,7 @@ fileprivate class NetworkDiagnosticsPlugin {
       case "checkTcpPort":
         guard let args = call.arguments as? [String: Any],
               let host = args["host"] as? String,
+              isSafeHost(host),
               let port = args["port"] as? Int,
               port > 0, port <= 65535 else {
           result(FlutterError(code: "argumento_invalido", message: "Host o puerto inválido", details: nil))
@@ -243,12 +259,29 @@ fileprivate class RouteManagerPlugin {
         result(out)
 
       case "getPrimaryDefaultRouteInfo":
-        let out: [String: String] = [
-          "interfaceName": "en0",
-          "gateway": "",
-          "routeMetric": ""
-        ]
-        result(out)
+        DispatchQueue.global(qos: .userInitiated).async {
+          let monitor = NWPathMonitor()
+          let queue = DispatchQueue(label: "medlink.ios.path")
+          let semaphore = DispatchSemaphore(value: 0)
+          var detectedInterface = ""
+          var resolved = false
+          monitor.pathUpdateHandler = { path in
+            guard !resolved else { return }
+            resolved = true
+            detectedInterface = path.availableInterfaces.first?.name ?? ""
+            semaphore.signal()
+          }
+          monitor.start(queue: queue)
+          _ = semaphore.wait(timeout: .now() + 0.25)
+          monitor.cancel()
+
+          let out: [String: String] = [
+            "interfaceName": detectedInterface.isEmpty ? "en0" : detectedInterface,
+            "gateway": "",
+            "routeMetric": ""
+          ]
+          DispatchQueue.main.async { result(out) }
+        }
 
       case "verifyRoutes":
         // Sin NetworkExtension no se pueden aplicar rutas; no hay nada que

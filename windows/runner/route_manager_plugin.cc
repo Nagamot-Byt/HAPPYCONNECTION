@@ -16,6 +16,7 @@
 #include <mutex>
 #include <algorithm>
 #include <map>
+#include <thread>
 
 #include "utils.h"
 
@@ -29,6 +30,8 @@ using flutter::EncodableMap;
 using flutter::EncodableValue;
 using MethodChannelPtr =
     std::unique_ptr<flutter::MethodChannel<EncodableValue>>;
+using MethodResultPtr =
+    std::unique_ptr<flutter::MethodResult<EncodableValue>>;
 
 struct TrackedRoute {
   std::wstring dest_cidr;
@@ -104,7 +107,7 @@ static bool RouteExists(const std::wstring& dest_cidr,
   if (!ParseIPv4(gw, gw_addr)) return false;
 
   PMIB_IPFORWARD_TABLE2 table = nullptr;
-  if (GetIpForwardTable2(AF_INET, &table) != NO_ERROR) return false;
+  if (GetIpForwardTable2(AF_INET, &table) != NO_ERROR || !table) return false;
 
   bool found = false;
   for (ULONG i = 0; i < table->NumEntries; ++i) {
@@ -139,7 +142,7 @@ static bool RouteExistsOnInterface(const std::wstring& dest_cidr,
   if (!ParseCIDR(dest_cidr, dest_addr, prefix)) return false;
 
   PMIB_IPFORWARD_TABLE2 table = nullptr;
-  if (GetIpForwardTable2(AF_INET, &table) != NO_ERROR) return false;
+  if (GetIpForwardTable2(AF_INET, &table) != NO_ERROR || !table) return false;
 
   bool found = false;
   for (ULONG i = 0; i < table->NumEntries; ++i) {
@@ -181,7 +184,7 @@ static bool RouteExistsAny(const std::wstring& dest_cidr) {
   if (!ParseCIDR(dest_cidr, dest_addr, prefix)) return false;
 
   PMIB_IPFORWARD_TABLE2 table = nullptr;
-  if (GetIpForwardTable2(AF_INET, &table) != NO_ERROR) return false;
+  if (GetIpForwardTable2(AF_INET, &table) != NO_ERROR || !table) return false;
 
   bool found = false;
   for (ULONG i = 0; i < table->NumEntries; ++i) {
@@ -199,23 +202,36 @@ static bool RouteExistsAny(const std::wstring& dest_cidr) {
 }
 
 static bool RemoveTrackedForDestination(const std::wstring& dest_cidr) {
-  std::lock_guard<std::mutex> lock(g_routes_mutex);
-  std::vector<TrackedRoute> remaining;
-  bool removed = false;
-  for (const auto& tracked : g_tracked_routes) {
-    if (tracked.dest_cidr != dest_cidr) {
-      remaining.push_back(tracked);
-      continue;
+  std::vector<TrackedRoute> to_remove;
+  {
+    std::lock_guard<std::mutex> lock(g_routes_mutex);
+    std::vector<TrackedRoute> remaining;
+    for (const auto& tracked : g_tracked_routes) {
+      if (tracked.dest_cidr == dest_cidr) {
+        to_remove.push_back(tracked);
+      } else {
+        remaining.push_back(tracked);
+      }
     }
+    g_tracked_routes.swap(remaining);
+  }
+
+  bool removed = false;
+  std::vector<TrackedRoute> failed;
+  for (const auto& tracked : to_remove) {
     const DWORD status = RemoveRouteNative(tracked.dest_cidr,
                                            tracked.gateway, tracked.iface);
     if (status == NO_ERROR || status == ERROR_NOT_FOUND) {
       removed = true;
     } else {
-      remaining.push_back(tracked);
+      failed.push_back(tracked);
     }
   }
-  g_tracked_routes.swap(remaining);
+  if (!failed.empty()) {
+    std::lock_guard<std::mutex> lock(g_routes_mutex);
+    g_tracked_routes.insert(g_tracked_routes.end(), failed.begin(),
+                            failed.end());
+  }
   return removed;
 }
 
@@ -286,7 +302,9 @@ static DWORD RemoveRouteNative(const std::wstring& dest_cidr,
   if (!ParseIPv4(gw, gw_addr)) return ERROR_INVALID_PARAMETER;
 
   PMIB_IPFORWARD_TABLE2 table = nullptr;
-  if (GetIpForwardTable2(AF_INET, &table) != NO_ERROR) return ERROR_NOT_FOUND;
+  if (GetIpForwardTable2(AF_INET, &table) != NO_ERROR || !table) {
+    return ERROR_NOT_FOUND;
+  }
 
   bool removed = false;
   DWORD last_err = ERROR_NOT_FOUND;
@@ -453,28 +471,38 @@ static std::unique_ptr<EncodableValue> HandleRemoveRoute(
         "Se requieren privilegios de Administrador"));
   }
 
-  std::string failures;
-  size_t removed_count = 0;
-
+  std::vector<TrackedRoute> to_remove;
   {
     std::lock_guard<std::mutex> lock(g_routes_mutex);
     std::vector<TrackedRoute> remaining;
     for (const auto& tracked : g_tracked_routes) {
-      if (tracked.dest_cidr != wdest) {
-        remaining.push_back(tracked);
-        continue;
-      }
-      const DWORD status = RemoveRouteNative(tracked.dest_cidr,
-                                             tracked.gateway, tracked.iface);
-      if (status == NO_ERROR || status == ERROR_NOT_FOUND) {
-        removed_count++;
+      if (tracked.dest_cidr == wdest) {
+        to_remove.push_back(tracked);
       } else {
         remaining.push_back(tracked);
-        failures += "No se pudo eliminar " + WToU8(tracked.dest_cidr) +
-                    ": código " + std::to_string(status) + ". ";
       }
     }
     g_tracked_routes.swap(remaining);
+  }
+
+  std::string failures;
+  size_t removed_count = 0;
+  std::vector<TrackedRoute> failed;
+  for (const auto& tracked : to_remove) {
+    const DWORD status = RemoveRouteNative(tracked.dest_cidr,
+                                           tracked.gateway, tracked.iface);
+    if (status == NO_ERROR || status == ERROR_NOT_FOUND) {
+      removed_count++;
+    } else {
+      failed.push_back(tracked);
+      failures += "No se pudo eliminar " + WToU8(tracked.dest_cidr) +
+                  ": código " + std::to_string(status) + ". ";
+    }
+  }
+  if (!failed.empty()) {
+    std::lock_guard<std::mutex> lock(g_routes_mutex);
+    g_tracked_routes.insert(g_tracked_routes.end(), failed.begin(),
+                            failed.end());
   }
 
   if (!failures.empty()) {
@@ -489,10 +517,16 @@ static std::unique_ptr<EncodableValue> HandleRemoveRoute(
 }
 
 // ------------------------------------------------------------------
-//  enableSplitTunnel
+//  Split tunnel / verify argument extraction
 // ------------------------------------------------------------------
-static std::unique_ptr<EncodableValue> HandleEnableSplitTunnel(
-    const EncodableValue* args) {
+struct SplitTunnelParams {
+  std::vector<std::string> subnets;
+  std::string gateway;
+  std::string interface_name;
+};
+
+static std::unique_ptr<EncodableValue> ParseSplitTunnelArgs(
+    const EncodableValue* args, SplitTunnelParams* out) {
   const auto* map = std::get_if<EncodableMap>(args);
   if (!map) {
     return std::make_unique<EncodableValue>(ErrPair(
@@ -509,11 +543,11 @@ static std::unique_ptr<EncodableValue> HandleEnableSplitTunnel(
       else if (*ks == "interfaceName") iface_val = &v;
     }
   }
-  const auto* subnets_list = subnets_val ?
-      std::get_if<EncodableList>(subnets_val) : nullptr;
+  const auto* subnets_list =
+      subnets_val ? std::get_if<EncodableList>(subnets_val) : nullptr;
   const auto* gw_str = gw_val ? std::get_if<std::string>(gw_val) : nullptr;
-  const auto* iface_str = iface_val ?
-      std::get_if<std::string>(iface_val) : nullptr;
+  const auto* iface_str =
+      iface_val ? std::get_if<std::string>(iface_val) : nullptr;
 
   if (!subnets_list || !gw_str || !iface_str) {
     return std::make_unique<EncodableValue>(ErrPair(
@@ -521,8 +555,25 @@ static std::unique_ptr<EncodableValue> HandleEnableSplitTunnel(
         "Se requieren hospitalSubnets (lista), gateway, interfaceName"));
   }
 
-  const auto wgw = U8ToW(*gw_str);
-  const auto wiface = U8ToW(*iface_str);
+  out->gateway = *gw_str;
+  out->interface_name = *iface_str;
+  out->subnets.reserve(subnets_list->size());
+  for (const auto& entry : *subnets_list) {
+    const auto* dest_s = std::get_if<std::string>(&entry);
+    if (dest_s && !dest_s->empty()) {
+      out->subnets.push_back(*dest_s);
+    }
+  }
+  return nullptr;
+}
+
+// ------------------------------------------------------------------
+//  enableSplitTunnel
+// ------------------------------------------------------------------
+static std::unique_ptr<EncodableValue> HandleEnableSplitTunnel(
+    const SplitTunnelParams& params) {
+  const auto wgw = U8ToW(params.gateway);
+  const auto wiface = U8ToW(params.interface_name);
   if (wgw.empty() || wiface.empty()) {
     return std::make_unique<EncodableValue>(ErrPair(
         "argumento_invalido", "El gateway y la interfaz no pueden estar vacíos."));
@@ -534,17 +585,14 @@ static std::unique_ptr<EncodableValue> HandleEnableSplitTunnel(
   }
 
   std::vector<std::wstring> pending;
-  for (const auto& entry : *subnets_list) {
-    const auto* dest_s = std::get_if<std::string>(&entry);
-    if (!dest_s || dest_s->empty()) continue;
-
-    const auto wdest = U8ToW(*dest_s);
+  for (const auto& dest_s : params.subnets) {
+    const auto wdest = U8ToW(dest_s);
     SOCKADDR_INET dest_addr{};
     UINT8 prefix;
     if (!ParseCIDR(wdest, dest_addr, prefix)) {
       return std::make_unique<EncodableValue>(ErrPair(
           "argumento_invalido",
-          "CIDR inválido en " + *dest_s +
+          "CIDR inválido en " + dest_s +
               ". No se permite la ruta por defecto /0."));
     }
     if (!RouteExists(wdest, wgw, wiface) &&
@@ -692,7 +740,7 @@ static std::unique_ptr<EncodableValue> HandleGetPrimaryDefaultRouteInfo() {
   out[EncodableValue("routeMetric")] = EncodableValue("");
 
   PMIB_IPFORWARD_TABLE2 table = nullptr;
-  if (GetIpForwardTable2(AF_INET, &table) != NO_ERROR) {
+  if (GetIpForwardTable2(AF_INET, &table) != NO_ERROR || !table) {
     return std::make_unique<EncodableValue>(out);
   }
 
@@ -751,7 +799,7 @@ static std::unique_ptr<EncodableValue> HandleListInterfaces() {
   EncodableList out_list;
 
   PMIB_IPINTERFACE_TABLE table = nullptr;
-  if (GetIpInterfaceTable(AF_INET, &table) != NO_ERROR) {
+  if (GetIpInterfaceTable(AF_INET, &table) != NO_ERROR || !table) {
     return std::make_unique<EncodableValue>(out_list);
   }
 
@@ -784,45 +832,16 @@ static std::unique_ptr<EncodableValue> HandleListInterfaces() {
 //  verifyRoutes
 // ------------------------------------------------------------------
 static std::unique_ptr<EncodableValue> HandleVerifyRoutes(
-    const EncodableValue* args) {
-  const auto* map = std::get_if<EncodableMap>(args);
-  if (!map) {
-    return std::make_unique<EncodableValue>(ErrPair(
-        "argumento_invalido", "Se requiere un mapa de argumentos"));
-  }
-
-  const EncodableValue* subnets_val = nullptr;
-  const EncodableValue* gw_val = nullptr;
-  const EncodableValue* iface_val = nullptr;
-  for (const auto& [k, v] : *map) {
-    if (const auto* ks = std::get_if<std::string>(&k)) {
-      if (*ks == "hospitalSubnets") subnets_val = &v;
-      else if (*ks == "gateway") gw_val = &v;
-      else if (*ks == "interfaceName") iface_val = &v;
-    }
-  }
-
-  const auto* subnets_list =
-      subnets_val ? std::get_if<EncodableList>(subnets_val) : nullptr;
-  const auto* gw_str = gw_val ? std::get_if<std::string>(gw_val) : nullptr;
-  const auto* iface_str =
-      iface_val ? std::get_if<std::string>(iface_val) : nullptr;
-
-  if (!subnets_list || !gw_str || !iface_str) {
-    return std::make_unique<EncodableValue>(ErrPair(
-        "argumento_invalido",
-        "Se requieren hospitalSubnets (lista), gateway, interfaceName"));
-  }
+    const SplitTunnelParams& params) {
+  const auto wgw = U8ToW(params.gateway);
+  const auto wiface = U8ToW(params.interface_name);
 
   EncodableList missing;
-  for (const auto& entry : *subnets_list) {
-    const auto* dest_s = std::get_if<std::string>(&entry);
-    if (!dest_s || dest_s->empty()) continue;
-    const auto wdest = U8ToW(*dest_s);
-    const auto wiface = U8ToW(*iface_str);
-    if (!RouteExists(wdest, U8ToW(*gw_str), wiface) &&
+  for (const auto& dest_s : params.subnets) {
+    const auto wdest = U8ToW(dest_s);
+    if (!RouteExists(wdest, wgw, wiface) &&
         !RouteExistsOnInterface(wdest, wiface)) {
-      missing.push_back(EncodableValue(*dest_s));
+      missing.push_back(EncodableValue(dest_s));
     }
   }
   return std::make_unique<EncodableValue>(missing);
@@ -831,67 +850,10 @@ static std::unique_ptr<EncodableValue> HandleVerifyRoutes(
 // ------------------------------------------------------------------
 //  Dispatcher
 // ------------------------------------------------------------------
-static void HandleMethodCall(
-    const flutter::MethodCall<EncodableValue>& method_call,
-    std::unique_ptr<flutter::MethodResult<EncodableValue>> result) {
-  const auto& method = method_call.method_name();
-  const auto* args = method_call.arguments();
-
-  std::unique_ptr<EncodableValue> r;
-  bool handled = true;
-
-  if (method == "addRoute") {
-    std::string dest, gw, iface;
-    if (const auto* map = std::get_if<EncodableMap>(args)) {
-      for (const auto& [k, v] : *map) {
-        if (const auto* ks = std::get_if<std::string>(&k)) {
-          if (*ks == "destinationCidr") {
-            if (auto* s = std::get_if<std::string>(&v)) dest = *s;
-          } else if (*ks == "gateway") {
-            if (auto* s = std::get_if<std::string>(&v)) gw = *s;
-          } else if (*ks == "interfaceName") {
-            if (auto* s = std::get_if<std::string>(&v)) iface = *s;
-          }
-        }
-      }
-    }
-    r = HandleAddRoute(dest, gw, iface);
-  } else if (method == "removeRoute") {
-    std::string dest;
-    std::string gw;
-    std::string iface;
-    if (const auto* map = std::get_if<EncodableMap>(args)) {
-      for (const auto& [k, v] : *map) {
-        if (const auto* ks = std::get_if<std::string>(&k)) {
-          if (*ks == "destinationCidr") {
-            if (auto* s = std::get_if<std::string>(&v)) dest = *s;
-          } else if (*ks == "gateway") {
-            if (auto* s = std::get_if<std::string>(&v)) gw = *s;
-          } else if (*ks == "interfaceName") {
-            if (auto* s = std::get_if<std::string>(&v)) iface = *s;
-          }
-        }
-      }
-    }
-    r = HandleRemoveRoute(dest, gw, iface);
-  } else if (method == "enableSplitTunnel") {
-    r = HandleEnableSplitTunnel(args);
-  } else if (method == "disableSplitTunnel") {
-    r = HandleDisableSplitTunnel();
-  } else if (method == "getRoutes") {
-    r = HandleGetRoutes();
-  } else if (method == "getPrimaryDefaultRouteInfo") {
-    r = HandleGetPrimaryDefaultRouteInfo();
-  } else if (method == "listInterfaces") {
-    r = HandleListInterfaces();
-  } else if (method == "verifyRoutes") {
-    r = HandleVerifyRoutes(args);
-  } else {
-    handled = false;
-  }
-
-  if (!handled) {
-    result->NotImplemented();
+static void CompleteResult(MethodResultPtr result,
+                           std::unique_ptr<EncodableValue> r) {
+  if (!r) {
+    result->Error("error_interno", "Respuesta nula del gestor de rutas.");
     return;
   }
   if (auto* err = std::get_if<flutter::CustomEncodableValue>(r.get())) {
@@ -901,6 +863,97 @@ static void HandleMethodCall(
   } else {
     result->Success(*r);
   }
+}
+
+static void ExtractRouteTriple(const EncodableValue* args,
+                               std::string* dest,
+                               std::string* gw,
+                               std::string* iface) {
+  if (const auto* map = std::get_if<EncodableMap>(args)) {
+    for (const auto& [k, v] : *map) {
+      if (const auto* ks = std::get_if<std::string>(&k)) {
+        if (*ks == "destinationCidr") {
+          if (auto* s = std::get_if<std::string>(&v)) *dest = *s;
+        } else if (*ks == "gateway") {
+          if (auto* s = std::get_if<std::string>(&v)) *gw = *s;
+        } else if (*ks == "interfaceName") {
+          if (auto* s = std::get_if<std::string>(&v)) *iface = *s;
+        }
+      }
+    }
+  }
+}
+
+static void HandleMethodCall(
+    const flutter::MethodCall<EncodableValue>& method_call,
+    std::unique_ptr<flutter::MethodResult<EncodableValue>> result) {
+  const auto& method = method_call.method_name();
+  const auto* args = method_call.arguments();
+
+  if (method == "addRoute") {
+    std::string dest, gw, iface;
+    ExtractRouteTriple(args, &dest, &gw, &iface);
+    std::thread([dest, gw, iface, res = std::move(result)]() mutable {
+      CompleteResult(std::move(res), HandleAddRoute(dest, gw, iface));
+    }).detach();
+    return;
+  }
+  if (method == "removeRoute") {
+    std::string dest, gw, iface;
+    ExtractRouteTriple(args, &dest, &gw, &iface);
+    std::thread([dest, gw, iface, res = std::move(result)]() mutable {
+      CompleteResult(std::move(res), HandleRemoveRoute(dest, gw, iface));
+    }).detach();
+    return;
+  }
+  if (method == "enableSplitTunnel") {
+    SplitTunnelParams params;
+    if (auto err = ParseSplitTunnelArgs(args, &params)) {
+      CompleteResult(std::move(result), std::move(err));
+      return;
+    }
+    std::thread([params, res = std::move(result)]() mutable {
+      CompleteResult(std::move(res), HandleEnableSplitTunnel(params));
+    }).detach();
+    return;
+  }
+  if (method == "disableSplitTunnel") {
+    std::thread([res = std::move(result)]() mutable {
+      CompleteResult(std::move(res), HandleDisableSplitTunnel());
+    }).detach();
+    return;
+  }
+  if (method == "getRoutes") {
+    std::thread([res = std::move(result)]() mutable {
+      CompleteResult(std::move(res), HandleGetRoutes());
+    }).detach();
+    return;
+  }
+  if (method == "getPrimaryDefaultRouteInfo") {
+    std::thread([res = std::move(result)]() mutable {
+      CompleteResult(std::move(res), HandleGetPrimaryDefaultRouteInfo());
+    }).detach();
+    return;
+  }
+  if (method == "listInterfaces") {
+    std::thread([res = std::move(result)]() mutable {
+      CompleteResult(std::move(res), HandleListInterfaces());
+    }).detach();
+    return;
+  }
+  if (method == "verifyRoutes") {
+    SplitTunnelParams params;
+    if (auto err = ParseSplitTunnelArgs(args, &params)) {
+      CompleteResult(std::move(result), std::move(err));
+      return;
+    }
+    std::thread([params, res = std::move(result)]() mutable {
+      CompleteResult(std::move(res), HandleVerifyRoutes(params));
+    }).detach();
+    return;
+  }
+
+  result->NotImplemented();
 }
 
 }  // namespace

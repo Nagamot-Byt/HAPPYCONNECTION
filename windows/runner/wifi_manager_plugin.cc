@@ -343,46 +343,71 @@ static EncodableMap GetCurrentInfoMapNative() {
 // ------------------------------------------------------------------
 //  ScanNetworks
 // ------------------------------------------------------------------
-static void HandleScanNetworks(MethodResultPtr result) {
-  WlanHandle wlan;
-  if (!wlan.is_valid()) {
-    result->Error("wifi_no_disponible", "No se pudo iniciar la API de WLAN.");
-    return;
-  }
-
-  PWLAN_INTERFACE_INFO_LIST pIfList = NULL;
-  if (WlanEnumInterfaces(wlan.get(), NULL, &pIfList) != ERROR_SUCCESS) {
-    result->Error("wifi_no_disponible", "No se encontraron interfaces Wi-Fi.");
-    return;
-  }
-
-  std::set<std::string> seen;
-  EncodableList out;
-
-  for (DWORD i = 0; i < pIfList->dwNumberOfItems; i++) {
-    PWLAN_INTERFACE_INFO pIfInfo = (PWLAN_INTERFACE_INFO)&pIfList->InterfaceInfo[i];
-    PWLAN_AVAILABLE_NETWORK_LIST pBssList = NULL;
-    
-    // WlanGetAvailableNetworkList
-    if (WlanGetAvailableNetworkList(wlan.get(), &pIfInfo->InterfaceGuid, 0, NULL, &pBssList) == ERROR_SUCCESS) {
-      for (DWORD j = 0; j < pBssList->dwNumberOfItems; j++) {
-        PWLAN_AVAILABLE_NETWORK pNetwork = &pBssList->Network[j];
-        if (pNetwork->dot11Ssid.uSSIDLength > 0) {
-          std::string ssid((const char*)pNetwork->dot11Ssid.ucSSID, pNetwork->dot11Ssid.uSSIDLength);
-          if (seen.insert(ssid).second) {
-            out.push_back(EncodableValue(ssid));
-          }
-        }
-      }
-      WlanFreeMemory(pBssList);
+// ------------------------------------------------------------------
+//  Secret string memory scrubbing helper
+// ------------------------------------------------------------------
+template <typename StringT>
+struct SecretScrubber {
+  StringT& target;
+  explicit SecretScrubber(StringT& t) : target(t) {}
+  SecretScrubber(const SecretScrubber&) = delete;
+  SecretScrubber& operator=(const SecretScrubber&) = delete;
+  ~SecretScrubber() {
+    if (!target.empty()) {
+      SecureZeroMemory(&target[0],
+                       target.size() * sizeof(typename StringT::value_type));
+      target.clear();
     }
   }
+};
 
-  if (pIfList != NULL) {
+// ------------------------------------------------------------------
+//  ScanNetworks
+// ------------------------------------------------------------------
+static void HandleScanNetworks(MethodResultPtr result) {
+  std::thread([res = std::move(result)]() mutable {
+    WlanHandle wlan;
+    if (!wlan.is_valid()) {
+      res->Error("wifi_no_disponible", "No se pudo iniciar la API de WLAN.");
+      return;
+    }
+
+    PWLAN_INTERFACE_INFO_LIST pIfList = NULL;
+    if (WlanEnumInterfaces(wlan.get(), NULL, &pIfList) != ERROR_SUCCESS ||
+        !pIfList) {
+      if (pIfList) WlanFreeMemory(pIfList);
+      res->Error("wifi_no_disponible", "No se encontraron interfaces Wi-Fi.");
+      return;
+    }
+
+    std::set<std::string> seen;
+    EncodableList out;
+
+    for (DWORD i = 0; i < pIfList->dwNumberOfItems; i++) {
+      PWLAN_INTERFACE_INFO pIfInfo =
+          (PWLAN_INTERFACE_INFO)&pIfList->InterfaceInfo[i];
+      PWLAN_AVAILABLE_NETWORK_LIST pBssList = NULL;
+
+      if (WlanGetAvailableNetworkList(wlan.get(), &pIfInfo->InterfaceGuid, 0,
+                                      NULL, &pBssList) == ERROR_SUCCESS &&
+          pBssList) {
+        for (DWORD j = 0; j < pBssList->dwNumberOfItems; j++) {
+          PWLAN_AVAILABLE_NETWORK pNetwork = &pBssList->Network[j];
+          if (pNetwork->dot11Ssid.uSSIDLength > 0) {
+            std::string ssid((const char*)pNetwork->dot11Ssid.ucSSID,
+                             pNetwork->dot11Ssid.uSSIDLength);
+            if (seen.insert(ssid).second) {
+              out.push_back(EncodableValue(ssid));
+            }
+          }
+        }
+        WlanFreeMemory(pBssList);
+      }
+    }
+
     WlanFreeMemory(pIfList);
-  }
-
-  result->Success(EncodableValue(out));
+    res->Success(EncodableValue(out));
+  }).detach();
 }
 
 // ------------------------------------------------------------------
@@ -407,6 +432,8 @@ static void HandleConnect(const EncodableValue* args, MethodResultPtr result) {
     }
   }
 
+  SecretScrubber<std::string> scrub_caller_pw(password);
+
   if (ssid.empty()) {
     result->Error("argumento_invalido", "Debes seleccionar una red Wi-Fi.");
     return;
@@ -414,6 +441,7 @@ static void HandleConnect(const EncodableValue* args, MethodResultPtr result) {
 
   // Move operation to async thread to prevent UI freezing
   std::thread([ssid, password, res = std::move(result)]() mutable {
+    SecretScrubber<std::string> scrub_thread_pw(password);
     WlanHandle wlan;
     if (!wlan.is_valid()) {
       res->Error("error_wifi", "No se pudo iniciar la API de WLAN.");
@@ -421,7 +449,8 @@ static void HandleConnect(const EncodableValue* args, MethodResultPtr result) {
     }
 
     PWLAN_INTERFACE_INFO_LIST pIfList = NULL;
-    if (WlanEnumInterfaces(wlan.get(), NULL, &pIfList) != ERROR_SUCCESS || pIfList->dwNumberOfItems == 0) {
+    if (WlanEnumInterfaces(wlan.get(), NULL, &pIfList) != ERROR_SUCCESS ||
+        !pIfList || pIfList->dwNumberOfItems == 0) {
       if (pIfList) WlanFreeMemory(pIfList);
       res->Error("error_wifi", "No hay interfaces Wi-Fi disponibles.");
       return;
@@ -461,8 +490,11 @@ static void HandleConnect(const EncodableValue* args, MethodResultPtr result) {
             L"No se pudo determinar la seguridad de la red; se usará el "
             L"perfil existente.";
       } else {
-        const std::wstring profileXml = BuildProfileXml(
-            wssid, U8ToW(password), security.auth, security.cipher);
+        std::wstring wpassword = U8ToW(password);
+        SecretScrubber<std::wstring> scrub_wpw(wpassword);
+        std::wstring profileXml = BuildProfileXml(
+            wssid, wpassword, security.auth, security.cipher);
+        SecretScrubber<std::wstring> scrub_xml(profileXml);
         DWORD reasonCode = 0;
         const DWORD setProfileResult = SetWlanProfile(
             wlan.get(), interfaceGuid, profileXml, profile_exists,
@@ -585,8 +617,9 @@ static void HandleMethodCall(
   }
 
   if (method == "getCurrentInfo") {
-    auto map = GetCurrentInfoMapNative();
-    result->Success(EncodableValue(map));
+    std::thread([res = std::move(result)]() mutable {
+      res->Success(EncodableValue(GetCurrentInfoMapNative()));
+    }).detach();
     return;
   }
 

@@ -81,15 +81,30 @@ static void BestEffortDeleteFile(const std::wstring& path) {
   }
 }
 
+static ULONGLONG FileTimeToUInt64(const FILETIME& ft) {
+  ULARGE_INTEGER ui{};
+  ui.LowPart = ft.dwLowDateTime;
+  ui.HighPart = ft.dwHighDateTime;
+  return ui.QuadPart;
+}
+
 static void CleanupStaleRdpFiles(const std::wstring& temp_dir) {
+  FILETIME now_ft{};
+  GetSystemTimeAsFileTime(&now_ft);
+  const ULONGLONG now = FileTimeToUInt64(now_ft);
+  constexpr ULONGLONG kStaleAge100Ns = 5ULL * 60ULL * 10000000ULL;  // 5 minutes
+
   const std::wstring pattern = temp_dir + L"medlink_connect_*.rdp";
   WIN32_FIND_DATAW data{};
   HANDLE find = FindFirstFileW(pattern.c_str(), &data);
   if (find == INVALID_HANDLE_VALUE) return;
   do {
     if ((data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) == 0) {
-      const std::wstring full_path = temp_dir + data.cFileName;
-      DeleteFileW(full_path.c_str());
+      const ULONGLONG modified = FileTimeToUInt64(data.ftLastWriteTime);
+      if (now > modified && (now - modified) >= kStaleAge100Ns) {
+        const std::wstring full_path = temp_dir + data.cFileName;
+        DeleteFileW(full_path.c_str());
+      }
     }
   } while (FindNextFileW(find, &data));
   FindClose(find);
@@ -378,12 +393,7 @@ static std::unique_ptr<EncodableValue> HandleLaunchRdp(
                 "Conexión RDP lanzada a " + host_u8 + ":" +
                 std::to_string(port) + " (perfil " + profile_u8 + ").");
           }
-          BestEffortDeleteFile(rdp_file);
-          const std::string msg =
-              "No se pudo iniciar mstsc con el perfil optimizado. Código " +
-              std::to_string(static_cast<int>(launch.win_error));
-          return std::make_unique<EncodableValue>(
-              ErrPair("lanzamiento_fallido", msg));
+          // Fall through to direct `mstsc /v:` fallback if launching via .rdp fails.
         }
         BestEffortDeleteFile(rdp_file);
 

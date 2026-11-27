@@ -55,15 +55,19 @@ static FlMethodResponse* handle_flush_dns() {
   // Fallback to nscd restart
   g_free(out); out = NULL;
   g_free(err); err = NULL;
-  if (run_privileged({"/etc/init.d/nscd", "restart"}, &out, &err,
-                     &exit_code) &&
+  if (run_privileged_timeout({"/etc/init.d/nscd", "restart"}, 30, &out, &err,
+                             &exit_code) &&
       exit_code == 0) {
     g_string_append(msg, ". DNS cache flushed via nscd restart.");
     return FL_METHOD_RESPONSE(fl_method_success_response_new(
         fl_value_new_string(msg->str)));
   }
   g_string_append(msg, "; nscd: ");
-  g_string_append(msg, err ? err : "not available");
+  if (exit_code == 124) {
+    g_string_append(msg, "timeout");
+  } else {
+    g_string_append(msg, err ? err : "not available");
+  }
 
   return FL_METHOD_RESPONSE(fl_method_error_response_new(
       "error_comando",
@@ -79,11 +83,17 @@ static FlMethodResponse* handle_clear_network_caches() {
   g_autofree gchar* err = NULL;
   gint exit_code = 0;
 
-  if (!run_privileged({"ip", "neigh", "flush", "all"}, &out, &err,
-                      &exit_code)) {
+  if (!run_privileged_timeout({"ip", "neigh", "flush", "all"}, 30, &out, &err,
+                              &exit_code)) {
     return FL_METHOD_RESPONSE(fl_method_error_response_new(
         "error_comando",
         err ? err : "Error al ejecutar ip neigh flush all",
+        nullptr));
+  }
+  if (exit_code == 124) {
+    return FL_METHOD_RESPONSE(fl_method_error_response_new(
+        "error_comando",
+        "La limpieza de caché ARP excedió el tiempo máximo (¿diálogo de permisos sin respuesta?).",
         nullptr));
   }
   if (exit_code != 0) {
@@ -106,9 +116,15 @@ static FlMethodResponse* handle_ping(const gchar* host) {
         "argumento_invalido", "Host no especificado", nullptr));
   }
 
-  // Sanitise: only allow alphanumeric, dots, hyphens
+  // Allow hostnames (including '_' in legacy hospital presets) and IPv4/IPv6
+  // literals, while rejecting shell/option characters and overly long values.
+  if (host[0] == '-' || strlen(host) > 253) {
+    return FL_METHOD_RESPONSE(fl_method_error_response_new(
+        "argumento_invalido", "Nombre de host inválido", nullptr));
+  }
   for (const gchar* p = host; *p; p++) {
-    if (!g_ascii_isalnum(*p) && *p != '.' && *p != '-') {
+    if (!g_ascii_isalnum(*p) && *p != '.' && *p != '-' && *p != '_' &&
+        *p != ':') {
       return FL_METHOD_RESPONSE(fl_method_error_response_new(
           "argumento_invalido", "Nombre de host inválido", nullptr));
     }
@@ -118,7 +134,7 @@ static FlMethodResponse* handle_ping(const gchar* host) {
   g_autofree gchar* err = NULL;
   gint exit_code = 0;
 
-  if (!run_program({"ping", "-c", "4", "-W", "2", host}, &out, &err,
+  if (!run_program({"ping", "-c", "4", "-W", "2", "--", host}, &out, &err,
                    &exit_code)) {
     return FL_METHOD_RESPONSE(fl_method_error_response_new(
         "inaccesible",

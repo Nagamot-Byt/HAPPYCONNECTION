@@ -24,8 +24,8 @@ gboolean run_privileged(const std::vector<std::string>& args,
                         gint* exit_code);
 
 /**
- * Same as run_privileged but aborts the child after `timeout_seconds` when
- * the system `timeout` utility is available.
+ * Same as run_privileged but aborts both the privilege wrapper (pkexec/sudo)
+ * and the child command after `timeout_seconds` when `timeout` is available.
  */
 gboolean run_privileged_timeout(const std::vector<std::string>& args,
                                 guint timeout_seconds,

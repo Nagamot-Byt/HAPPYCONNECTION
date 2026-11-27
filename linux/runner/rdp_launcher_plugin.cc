@@ -7,6 +7,7 @@
 #include <string>
 #include <vector>
 
+#include "async_method_call.h"
 #include "process_utils.h"
 
 namespace {
@@ -75,6 +76,25 @@ bool register_freerdp_handler() {
       g_build_filename(handler_dir, "rdp-handler.sh", nullptr);
   const std::string script_contents =
       "#!/bin/sh\n"
+      "urldecode() {\n"
+      "  awk -v s=\"$1\" 'BEGIN {\n"
+      "    hex = \"0123456789ABCDEF\"\n"
+      "    for (i = 1; i <= length(s); i++) {\n"
+      "      c = substr(s, i, 1)\n"
+      "      if (c == \"%\" && i + 2 <= length(s)) {\n"
+      "        h1 = index(hex, toupper(substr(s, i + 1, 1)))\n"
+      "        h2 = index(hex, toupper(substr(s, i + 2, 1)))\n"
+      "        if (h1 > 0 && h2 > 0) {\n"
+      "          code = (h1 - 1) * 16 + (h2 - 1)\n"
+      "          if (code >= 32 && code != 127) printf \"%c\", code\n"
+      "          i += 2\n"
+      "          continue\n"
+      "        }\n"
+      "      }\n"
+      "      printf \"%s\", c\n"
+      "    }\n"
+      "  }'\n"
+      "}\n"
       "uri=\"$1\"\n"
       "case \"$uri\" in\n"
       "  rdp://*) rest=\"${uri#rdp://}\" ;;\n"
@@ -87,16 +107,16 @@ bool register_freerdp_handler() {
       "  *@*) userinfo=\"${authority%@*}\"; hostport=\"${authority##*@}\" ;;\n"
       "  *) userinfo=\"\"; hostport=\"$authority\" ;;\n"
       "esac\n"
-      "host=\"${hostport%%:*}\"\n"
+      "host=\"$(urldecode \"${hostport%%:*}\")\"\n"
       "port=\"${hostport##*:}\"\n"
-      "[ \"$port\" = \"$host\" ] && port=3389\n"
+      "[ \"$port\" = \"${hostport%%:*}\" ] && port=3389\n"
+      "userinfo=\"$(urldecode \"$userinfo\")\"\n"
       "domain=\"\"\n"
       "user=\"$userinfo\"\n"
       "case \"$userinfo\" in\n"
-      "  *%5C*) domain=\"${userinfo%%%5C*}\"; user=\"${userinfo#*%5C}\" ;;\n"
       "  *\\\\*) domain=\"${userinfo%%\\\\*}\"; user=\"${userinfo#*\\\\}\" ;;\n"
       "esac\n"
-      "set -- /v:\"$host:$port\"\n"
+      "set -- /v:\"$host:$port\" /cert:tofu\n"
       "[ -n \"$user\" ] && set -- \"$@\" /u:\"$user\"\n"
       "[ -n \"$domain\" ] && set -- \"$@\" /d:\"$domain\"\n"
       "exec " +
@@ -324,7 +344,6 @@ void method_call_handler(FlMethodChannel* channel,
 
   const gchar* method = fl_method_call_get_name(method_call);
   FlValue* args = fl_method_call_get_args(method_call);
-  FlMethodResponse* response = nullptr;
 
   if (g_strcmp0(method, "ensureRdpClientInstalled") == 0) {
     // Package installation can block for minutes, so run it off the platform
@@ -339,18 +358,74 @@ void method_call_handler(FlMethodChannel* channel,
   }
 
   if (g_strcmp0(method, "preLaunch") == 0) {
-    response = handle_pre_launch();
-  } else if (g_strcmp0(method, "isRdpClientAvailable") == 0) {
-    response = handle_is_rdp_client_available();
-  } else if (g_strcmp0(method, "launchRdp") == 0) {
-    response = handle_launch_rdp(args);
-  } else {
-    response =
-        FL_METHOD_RESPONSE(fl_method_not_implemented_response_new());
+    respond_async(method_call, [] { return handle_pre_launch(); });
+    return;
+  }
+  if (g_strcmp0(method, "isRdpClientAvailable") == 0) {
+    respond_async(method_call, [] { return handle_is_rdp_client_available(); });
+    return;
+  }
+  if (g_strcmp0(method, "launchRdp") == 0) {
+    std::string host;
+    gint port = 3389;
+    std::string username;
+    std::string domain;
+    gboolean use_web = FALSE;
+    const bool valid_map =
+        args != nullptr && fl_value_get_type(args) == FL_VALUE_TYPE_MAP;
+    if (valid_map) {
+      FlValue* host_val = fl_value_lookup_string(args, "host");
+      FlValue* port_val = fl_value_lookup_string(args, "port");
+      FlValue* user_val = fl_value_lookup_string(args, "username");
+      FlValue* dom_val = fl_value_lookup_string(args, "domain");
+      FlValue* web_val = fl_value_lookup_string(args, "useWebFeed");
+      if (host_val && fl_value_get_type(host_val) == FL_VALUE_TYPE_STRING) {
+        host = fl_value_get_string(host_val);
+      }
+      if (port_val && fl_value_get_type(port_val) == FL_VALUE_TYPE_INT) {
+        port = fl_value_get_int(port_val);
+      }
+      if (user_val && fl_value_get_type(user_val) == FL_VALUE_TYPE_STRING) {
+        username = fl_value_get_string(user_val);
+      }
+      if (dom_val && fl_value_get_type(dom_val) == FL_VALUE_TYPE_STRING) {
+        domain = fl_value_get_string(dom_val);
+      }
+      if (web_val && fl_value_get_type(web_val) == FL_VALUE_TYPE_BOOL) {
+        use_web = fl_value_get_bool(web_val);
+      }
+    }
+    respond_async(method_call,
+                  [valid_map, host, port, username, domain, use_web] {
+                    if (!valid_map) {
+                      return error_response(
+                          "argumento_invalido",
+                          "Se requiere un mapa de argumentos.");
+                    }
+                    g_autoptr(FlValue) owned = fl_value_new_map();
+                    fl_value_set_string_take(owned, "host",
+                                             fl_value_new_string(host.c_str()));
+                    fl_value_set_string_take(owned, "port",
+                                             fl_value_new_int(port));
+                    if (!username.empty()) {
+                      fl_value_set_string_take(
+                          owned, "username",
+                          fl_value_new_string(username.c_str()));
+                    }
+                    if (!domain.empty()) {
+                      fl_value_set_string_take(
+                          owned, "domain", fl_value_new_string(domain.c_str()));
+                    }
+                    fl_value_set_string_take(owned, "useWebFeed",
+                                             fl_value_new_bool(use_web));
+                    return handle_launch_rdp(owned);
+                  });
+    return;
   }
 
-  fl_method_call_respond(method_call, response, nullptr);
-  g_object_unref(response);
+  fl_method_call_respond(
+      method_call,
+      FL_METHOD_RESPONSE(fl_method_not_implemented_response_new()), nullptr);
 }
 
 }  // namespace

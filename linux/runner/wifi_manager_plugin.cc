@@ -132,6 +132,14 @@ FlMethodResponse* nmcli_error_response(const gchar* stderr_text,
                           "No se encontró la red Wi-Fi solicitada.");
   }
 
+  if (lower.find("timeout") != std::string::npos ||
+      lower.find("timed out") != std::string::npos) {
+    return error_response(
+        kWifiError,
+        "La conexión Wi-Fi superó el tiempo de espera. Verifica la señal y "
+        "la contraseña.");
+  }
+
   if (detail.empty()) {
     detail = "nmcli terminó con código " + std::to_string(exit_code) + ".";
   }
@@ -166,10 +174,28 @@ std::string read_active_wifi_device() {
   return "";
 }
 
-std::string read_active_ssid() {
+std::string read_active_ssid(const std::string& device) {
   g_autofree gchar* out = nullptr;
   g_autofree gchar* err = nullptr;
   gint exit_code = 0;
+
+  if (!device.empty() &&
+      run_nmcli({"-t", "-f", "GENERAL.CONNECTION", "device", "show", device},
+                &out, &err, &exit_code) &&
+      exit_code == 0) {
+    for (const auto& line : split_lines(out)) {
+      const auto fields = split_terse_line(line);
+      if (fields.size() >= 2) {
+        const std::string conn = trim(fields[1]);
+        if (!conn.empty() && conn != "--") {
+          return conn;
+        }
+      }
+    }
+  }
+  g_clear_pointer(&out, g_free);
+  g_clear_pointer(&err, g_free);
+  exit_code = 0;
 
   if (!run_nmcli({"-t", "-f", "IN-USE,SSID", "device", "wifi", "list"}, &out,
                  &err, &exit_code) ||
@@ -216,7 +242,7 @@ FlMethodResponse* handle_get_current_info() {
   std::string ssid;
   std::string gateway;
   if (!device.empty()) {
-    ssid = read_active_ssid();
+    ssid = read_active_ssid(device);
     gateway = read_gateway(device);
   }
 
@@ -310,9 +336,13 @@ FlMethodResponse* connect_secured_network(const std::string& ssid,
         "No se pudo preparar el archivo temporal de credenciales: " + detail);
   }
 
-  const std::string contents =
+  std::string contents =
       "802-11-wireless-security.psk:" + password + "\n";
   const ssize_t written = write(fd, contents.data(), contents.size());
+  for (volatile char* p = contents.data(); p < contents.data() + contents.size();
+       ++p) {
+    *p = 0;
+  }
   close(fd);
   if (written != static_cast<ssize_t>(contents.size())) {
     g_remove(temp_path);

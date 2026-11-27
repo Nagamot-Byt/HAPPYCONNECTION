@@ -8,7 +8,6 @@ import android.net.LinkProperties
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.Uri
-import android.net.VpnService
 import android.os.Build
 import android.os.Bundle
 import android.system.Os
@@ -18,6 +17,8 @@ import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.BufferedReader
@@ -27,7 +28,6 @@ import java.net.InetSocketAddress
 import java.net.NetworkInterface
 import java.net.Socket
 import java.nio.charset.Charset
-import java.text.ParseException
 import java.util.concurrent.TimeUnit
 import java.util.regex.Pattern
 
@@ -36,6 +36,12 @@ class MainActivity : FlutterActivity() {
     private val CHANNEL_NET = "com.medlinkconnect/network_diagnostics"
     private val CHANNEL_ROUTE = "com.medlinkconnect/route_manager"
     private val CHANNEL_RDP = "com.medlinkconnect/rdp_launcher"
+    private val ioScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
+
+    override fun onDestroy() {
+        ioScope.cancel()
+        super.onDestroy()
+    }
 
     private data class TrackedRoute(
         val destination: String,
@@ -313,7 +319,7 @@ class MainActivity : FlutterActivity() {
     // Network Diagnostics
     // ============================================================
     private fun handleFlushDns(result: MethodChannel.Result) {
-        CoroutineScope(Dispatchers.IO).launch {
+        ioScope.launch {
             if (!isUptimeAsRoot()) {
                 withContext(Dispatchers.Main) {
                     result.error(
@@ -346,7 +352,7 @@ class MainActivity : FlutterActivity() {
     }
 
     private fun handleClearCaches(result: MethodChannel.Result) {
-        CoroutineScope(Dispatchers.IO).launch {
+        ioScope.launch {
             if (!isUptimeAsRoot()) {
                 withContext(Dispatchers.Main) {
                     result.error(
@@ -377,7 +383,7 @@ class MainActivity : FlutterActivity() {
             result.error("argumento_invalido", "Host contiene caracteres no permitidos", null)
             return
         }
-        CoroutineScope(Dispatchers.IO).launch {
+        ioScope.launch {
             // Try 1: Java InetAddress isReachable (needs ICMP, often uses echo TCP/7)
             val javaPing = try {
                 val addr = InetAddress.getByName(host)
@@ -414,7 +420,7 @@ class MainActivity : FlutterActivity() {
             result.error("argumento_invalido", "Host o puerto inválido", null)
             return
         }
-        CoroutineScope(Dispatchers.IO).launch {
+        ioScope.launch {
             try {
                 val socket = Socket()
                 val start = System.currentTimeMillis()
@@ -464,7 +470,7 @@ class MainActivity : FlutterActivity() {
             result.error("argumento_invalido", "Gateway inválido", null)
             return
         }
-        CoroutineScope(Dispatchers.IO).launch {
+        ioScope.launch {
             if (routeExists(dest, gw, iface)) {
                 withContext(Dispatchers.Main) {
                     result.success("La ruta ya existe para la interfaz indicada.")
@@ -532,7 +538,7 @@ class MainActivity : FlutterActivity() {
             return
         }
         val exact = gw.isNotEmpty() && iface.isNotEmpty()
-        CoroutineScope(Dispatchers.IO).launch {
+        ioScope.launch {
             if (exact) {
                 if (!routeExists(dest, gw, iface)) {
                     removeTrackedExact(dest, gw, iface)
@@ -603,7 +609,7 @@ class MainActivity : FlutterActivity() {
             result.error("argumento_invalido", "Gateway inválido", null)
             return
         }
-        CoroutineScope(Dispatchers.IO).launch {
+        ioScope.launch {
             val pending = subnets.map { it.trim() }.filter { it.isNotEmpty() }
                 .filterNot { routeExists(it, gw, iface) }
             if (pending.isEmpty()) {
@@ -670,7 +676,7 @@ class MainActivity : FlutterActivity() {
     }
 
     private fun handleDisableSplit(result: MethodChannel.Result) {
-        CoroutineScope(Dispatchers.IO).launch {
+        ioScope.launch {
             val current = synchronized(routeLock) { ArrayList(trackedRoutes) }
             if (current.isEmpty()) {
                 withContext(Dispatchers.Main) {
@@ -711,14 +717,14 @@ class MainActivity : FlutterActivity() {
     }
 
     private fun handleGetRoutes(result: MethodChannel.Result) {
-        CoroutineScope(Dispatchers.IO).launch {
+        ioScope.launch {
             val r = runShell("ip route 2>&1 || cat /proc/net/route 2>&1")
             withContext(Dispatchers.Main) { result.success(r.second) }
         }
     }
 
     private fun handleGetPrimaryDefaultRouteInfo(result: MethodChannel.Result) {
-        CoroutineScope(Dispatchers.IO).launch {
+        ioScope.launch {
             val out = hashMapOf<String, String>(
                 "interfaceName" to "",
                 "gateway" to "",
@@ -747,7 +753,7 @@ class MainActivity : FlutterActivity() {
     }
 
     private fun handleListIfaces(result: MethodChannel.Result) {
-        CoroutineScope(Dispatchers.IO).launch {
+        ioScope.launch {
             val out = mutableListOf<String>()
             try {
                 val nis = NetworkInterface.getNetworkInterfaces()
@@ -777,7 +783,7 @@ class MainActivity : FlutterActivity() {
             result.error("argumento_invalido", "Parámetros de verificación inválidos", null)
             return
         }
-        CoroutineScope(Dispatchers.IO).launch {
+        ioScope.launch {
             val missing = mutableListOf<String>()
             for (rawSubnet in subnets) {
                 val subnet = rawSubnet.trim()

@@ -176,28 +176,42 @@ bool delete_route_exact(const std::string& destination,
                         const std::string& interface_name);
 
 bool remove_tracked_for_destination(const std::string& destination) {
-  MutexLock lock(&g_routes_mutex);
-  GList* remaining = nullptr;
-  GList* removed = nullptr;
-  for (GList* item = g_tracked_routes; item; item = item->next) {
-    auto* route = static_cast<TrackedRoute*>(item->data);
-    if (route->destination != destination) {
-      remaining = g_list_prepend(remaining, route);
-      continue;
+  GList* matches = nullptr;
+  {
+    MutexLock lock(&g_routes_mutex);
+    GList* kept_others = nullptr;
+    for (GList* item = g_tracked_routes; item; item = item->next) {
+      auto* route = static_cast<TrackedRoute*>(item->data);
+      if (route->destination == destination) {
+        matches = g_list_prepend(matches, route);
+      } else {
+        kept_others = g_list_prepend(kept_others, route);
+      }
     }
+    g_list_free(g_tracked_routes);
+    g_tracked_routes = kept_others;
+  }
+
+  GList* failed = nullptr;
+  bool removed_any = false;
+  for (GList* item = matches; item; item = item->next) {
+    auto* route = static_cast<TrackedRoute*>(item->data);
     if (delete_route_exact(route->destination, route->gateway,
                            route->interface_name) ||
         !route_exists(route->destination, route->gateway,
                       route->interface_name)) {
-      removed = g_list_prepend(removed, route);
+      removed_any = true;
+      free_tracked_route(route);
     } else {
-      remaining = g_list_prepend(remaining, route);
+      failed = g_list_prepend(failed, route);
     }
   }
-  const bool removed_any = removed != nullptr;
-  g_list_free(g_tracked_routes);
-  g_tracked_routes = remaining;
-  g_list_free_full(removed, free_tracked_route);
+  g_list_free(matches);
+
+  if (failed != nullptr) {
+    MutexLock lock(&g_routes_mutex);
+    g_tracked_routes = g_list_concat(g_tracked_routes, failed);
+  }
   return removed_any;
 }
 
@@ -346,32 +360,42 @@ FlMethodResponse* handle_remove_route(const gchar* dest, const gchar* gw,
                               ".");
   }
 
-  MutexLock lock(&g_routes_mutex);
-  GList* remaining = nullptr;
-  GList* removed = nullptr;
-  std::string failures;
-
-  for (GList* item = g_tracked_routes; item; item = item->next) {
-    auto* route = static_cast<TrackedRoute*>(item->data);
-    if (route->destination == dest) {
-      if (delete_route_exact(route->destination, route->gateway,
-                             route->interface_name)) {
-        removed = g_list_prepend(removed, route);
-      } else if (!route_exists(route->destination, route->gateway,
-                               route->interface_name)) {
-        removed = g_list_prepend(removed, route);
+  GList* matches = nullptr;
+  {
+    MutexLock lock(&g_routes_mutex);
+    GList* kept_others = nullptr;
+    for (GList* item = g_tracked_routes; item; item = item->next) {
+      auto* route = static_cast<TrackedRoute*>(item->data);
+      if (route->destination == dest) {
+        matches = g_list_prepend(matches, route);
       } else {
-        remaining = g_list_prepend(remaining, route);
-        failures += "No se pudo eliminar " + route->destination + ". ";
+        kept_others = g_list_prepend(kept_others, route);
       }
-    } else {
-      remaining = g_list_prepend(remaining, route);
     }
+    g_list_free(g_tracked_routes);
+    g_tracked_routes = kept_others;
   }
 
-  g_list_free(g_tracked_routes);
-  g_tracked_routes = remaining;
-  g_list_free_full(removed, free_tracked_route);
+  std::string failures;
+  GList* failed = nullptr;
+  for (GList* item = matches; item; item = item->next) {
+    auto* route = static_cast<TrackedRoute*>(item->data);
+    if (delete_route_exact(route->destination, route->gateway,
+                           route->interface_name) ||
+        !route_exists(route->destination, route->gateway,
+                      route->interface_name)) {
+      free_tracked_route(route);
+    } else {
+      failed = g_list_prepend(failed, route);
+      failures += "No se pudo eliminar " + route->destination + ". ";
+    }
+  }
+  g_list_free(matches);
+
+  if (failed != nullptr) {
+    MutexLock lock(&g_routes_mutex);
+    g_tracked_routes = g_list_concat(g_tracked_routes, failed);
+  }
 
   if (!failures.empty()) {
     return error_response("error_comando", failures);

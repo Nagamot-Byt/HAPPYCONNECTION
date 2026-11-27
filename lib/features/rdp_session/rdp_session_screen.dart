@@ -59,6 +59,7 @@ class _RdpSessionScreenState extends State<RdpSessionScreen> {
   late final bool _ownsSession;
   late final RdpLauncher _launcher;
   late final NetworkDiagnostics _diagnostics;
+  final FocusNode _desktopFocusNode = FocusNode(debugLabel: 'rdp-session');
   final TextEditingController _passwordController = TextEditingController();
 
   StreamSubscription<RdpSessionEvent>? _subscription;
@@ -124,6 +125,7 @@ class _RdpSessionScreenState extends State<RdpSessionScreen> {
     } else if (handle != null) {
       unawaited(_session.destroySession(sessionId: handle.sessionId));
     }
+    _desktopFocusNode.dispose();
     _passwordController.dispose();
     super.dispose();
   }
@@ -455,6 +457,15 @@ class _RdpSessionScreenState extends State<RdpSessionScreen> {
         scancode: key.$1,
       );
     }
+    _requestDesktopFocus();
+  }
+
+  void _requestDesktopFocus() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && _state == RdpSessionState.connected) {
+        _desktopFocusNode.requestFocus();
+      }
+    });
   }
 
   Future<void> _disconnect() async {
@@ -540,6 +551,9 @@ class _RdpSessionScreenState extends State<RdpSessionScreen> {
         enabled ? SystemUiMode.immersiveSticky : SystemUiMode.edgeToEdge,
       ),
     );
+    if (_state == RdpSessionState.connected) {
+      _requestDesktopFocus();
+    }
   }
 
   String _statusText(AppLocalizations l10n) {
@@ -572,7 +586,9 @@ class _RdpSessionScreenState extends State<RdpSessionScreen> {
       ),
       IconButton(
         tooltip: l10n.rdpSessionReconnect,
-        onPressed: _busy ? null : _connect,
+        onPressed: _busy || _state == RdpSessionState.connecting
+            ? null
+            : _connect,
         icon: const Icon(Icons.refresh),
       ),
       IconButton(
@@ -607,7 +623,13 @@ class _RdpSessionScreenState extends State<RdpSessionScreen> {
                     label: Text(_statusText(l10n)),
                   ),
                 ),
-                if (connected) ..._buildSessionActions(l10n, fullscreen: false),
+                if (connected)
+                  ExcludeFocus(
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: _buildSessionActions(l10n, fullscreen: false),
+                    ),
+                  ),
                 const SizedBox(width: 8),
               ],
             ),
@@ -616,6 +638,7 @@ class _RdpSessionScreenState extends State<RdpSessionScreen> {
               fit: StackFit.expand,
               children: [
                 _RemoteDesktop(
+                  focusNode: _desktopFocusNode,
                   session: _session,
                   sessionId: handle.sessionId,
                   textureId: handle.textureId,
@@ -627,16 +650,18 @@ class _RdpSessionScreenState extends State<RdpSessionScreen> {
                   Positioned(
                     top: 8,
                     right: 12,
-                    child: Material(
-                      key: const ValueKey('rdp-fullscreen-bar'),
-                      color: Colors.black.withValues(alpha: 0.72),
-                      borderRadius: BorderRadius.circular(24),
-                      child: IconTheme(
-                        data: const IconThemeData(color: Colors.white),
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children:
-                              _buildSessionActions(l10n, fullscreen: true),
+                    child: ExcludeFocus(
+                      child: Material(
+                        key: const ValueKey('rdp-fullscreen-bar'),
+                        color: Colors.black.withValues(alpha: 0.72),
+                        borderRadius: BorderRadius.circular(24),
+                        child: IconTheme(
+                          data: const IconThemeData(color: Colors.white),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children:
+                                _buildSessionActions(l10n, fullscreen: true),
+                          ),
                         ),
                       ),
                     ),
@@ -767,6 +792,7 @@ class _RdpSessionScreenState extends State<RdpSessionScreen> {
 
 class _RemoteDesktop extends StatefulWidget {
   const _RemoteDesktop({
+    required this.focusNode,
     required this.session,
     required this.sessionId,
     required this.textureId,
@@ -775,6 +801,7 @@ class _RemoteDesktop extends StatefulWidget {
     this.onViewportSize,
   });
 
+  final FocusNode focusNode;
   final RdpSession session;
   final int sessionId;
   final int textureId;
@@ -787,18 +814,11 @@ class _RemoteDesktop extends StatefulWidget {
 }
 
 class _RemoteDesktopState extends State<_RemoteDesktop> {
-  final FocusNode _focusNode = FocusNode(debugLabel: 'rdp-session');
   final Map<PhysicalKeyboardKey, ({int code, bool extended})>
       _pressedScancodes = {};
   int _activeButton = 0;
   int _lastX = 0;
   int _lastY = 0;
-
-  @override
-  void dispose() {
-    _focusNode.dispose();
-    super.dispose();
-  }
 
   int? _buttonFlag(int buttons) {
     if (buttons & kPrimaryButton != 0) return 0x1000;
@@ -920,7 +940,7 @@ class _RemoteDesktopState extends State<_RemoteDesktop> {
               }
               return Listener(
                 onPointerDown: (event) {
-                  _focusNode.requestFocus();
+                  widget.focusNode.requestFocus();
                   final button = _buttonFlag(event.buttons) ?? 0x1000;
                   _activeButton = button;
                   _sendMouse(event, size, 0x8000 | button);
@@ -951,7 +971,7 @@ class _RemoteDesktopState extends State<_RemoteDesktop> {
                   }
                 },
                 child: Focus(
-                  focusNode: _focusNode,
+                  focusNode: widget.focusNode,
                   autofocus: true,
                   onKeyEvent: _onKeyEvent,
                   // The remote desktop is requested at the physical resolution

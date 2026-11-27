@@ -612,10 +612,18 @@ void main() {
     expect(find.byType(AppBar), findsNothing);
     expect(find.byKey(const ValueKey('rdp-fullscreen-bar')), findsOneWidget);
 
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pump();
+    expect(session.keyEvents, contains((0, 0x1C)));
+
     await tester.tap(find.byTooltip('Salir de pantalla completa'));
     await tester.pumpAndSettle();
 
     expect(find.byType(AppBar), findsOneWidget);
     expect(find.byKey(const ValueKey('rdp-fullscreen-bar')), findsNothing);
+
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pump();
+    expect(session.keyEvents, contains((0, 0x01)));
   });
 }

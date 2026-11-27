@@ -89,6 +89,12 @@ class _HomeScreenContentState extends State<_HomeScreenContent> {
               settings: getIt.isRegistered<SettingsStorage>()
                   ? getIt<SettingsStorage>()
                   : null,
+              launcher: getIt.isRegistered<RdpLauncher>()
+                  ? getIt<RdpLauncher>()
+                  : null,
+              diagnostics: getIt.isRegistered<NetworkDiagnostics>()
+                  ? getIt<NetworkDiagnostics>()
+                  : null,
             ),
           ),
         );

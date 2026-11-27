@@ -10,7 +10,8 @@ cd "$ROOT_DIR"
 BIN_NAME="medlink_connect"
 DIST_DIR="$ROOT_DIR/dist/Linux"
 STAGE_DIR="$ROOT_DIR/build/packaging/linux"
-ICON_SRC="$ROOT_DIR/macos/Runner/Assets.xcassets/AppIcon.appiconset/app_icon_1024.png"
+ICON_DIR="$ROOT_DIR/macos/Runner/Assets.xcassets/AppIcon.appiconset"
+ICON_SRC="$ICON_DIR/app_icon_256.png"
 VERSION="$(sed -n 's/^version:[[:space:]]*//p' pubspec.yaml | cut -d+ -f1)"
 VERSION="${VERSION:-0.1.0}"
 
@@ -59,17 +60,72 @@ fi
 # CMake through the environment.
 export MEDLINK_REQUIRE_FREERDP
 
-if pkg-config --exists freerdp3 winpr3 2>/dev/null; then
+FREERDP_STAGE=""
+cleanup_stage() {
+  if [ -n "$FREERDP_STAGE" ] && [ -d "$FREERDP_STAGE" ]; then
+    rm -rf "$FREERDP_STAGE"
+  fi
+}
+trap cleanup_stage EXIT
+
+setup_temporary_freerdp() {
+  command -v apt-get >/dev/null 2>&1 || return 1
+  command -v dpkg-deb >/dev/null 2>&1 || return 1
+
+  FREERDP_STAGE="$(mktemp -d)"
+  log "Descargando cabeceras temporales de FreeRDP 3 (sin modificar el sistema)"
+  (
+    cd "$FREERDP_STAGE"
+    apt-get download freerdp3-dev libwinpr3-dev libfreerdp3-3 libwinpr3-3 \
+      libfreerdp-client3-3 >/dev/null
+    for deb in ./*.deb; do
+      dpkg-deb -x "$deb" "$FREERDP_STAGE/sysroot"
+    done
+  ) || return 1
+
+  local pc_dir=""
+  for candidate in \
+    "$FREERDP_STAGE/sysroot/usr/lib/x86_64-linux-gnu/pkgconfig" \
+    "$FREERDP_STAGE/sysroot/usr/lib/aarch64-linux-gnu/pkgconfig" \
+    "$FREERDP_STAGE/sysroot/usr/lib/pkgconfig"; do
+    if [ -d "$candidate" ]; then
+      pc_dir="$candidate"
+      break
+    fi
+  done
+  [ -n "$pc_dir" ] || return 1
+
+  for pc in "$pc_dir"/*.pc; do
+    [ -f "$pc" ] || continue
+    sed -i "s|^prefix=/usr$|prefix=$FREERDP_STAGE/sysroot/usr|" "$pc"
+    sed -i "s|=/usr/|=$FREERDP_STAGE/sysroot/usr/|g" "$pc"
+  done
+
+  export PKG_CONFIG_PATH="$pc_dir${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
+  pkg-config --exists freerdp3 winpr3 freerdp-client3 2>/dev/null
+}
+
+if pkg-config --exists freerdp3 winpr3 freerdp-client3 2>/dev/null; then
   FREERDP_AVAILABLE=1
   log "FreeRDP detectado: se compilará el cliente RDP embebido"
+elif [ "$MEDLINK_REQUIRE_FREERDP" = "1" ] && setup_temporary_freerdp; then
+  FREERDP_AVAILABLE=1
+  log "FreeRDP 3 temporal listo: se compilará el cliente RDP embebido"
 else
   FREERDP_AVAILABLE=0
   if [ "$MEDLINK_REQUIRE_FREERDP" = "1" ]; then
-    printf 'Faltan freerdp3-dev y libwinpr3-dev (pkg-config freerdp3 winpr3).\n' >&2
+    printf 'Faltan freerdp3-dev, libwinpr3-dev o freerdp-client3 (pkg-config freerdp3 winpr3 freerdp-client3).\n' >&2
     printf '  Instálalos con: sudo apt install freerdp3-dev libwinpr3-dev\n' >&2
     fail 'O compila un paquete sin RDP embebido con: MEDLINK_ALLOW_EXTERNAL_RDP=1 ./scripts/build_linux.sh'
   fi
   log "FreeRDP no detectado: el cliente RDP embebido quedará deshabilitado"
+fi
+
+# Si una compilación previa usó un sysroot temporal de FreeRDP en /tmp/,
+# su CMakeCache.txt apunta a un directorio ya eliminado y hace fallar CMake.
+CMAKE_CACHE_FILE="$ROOT_DIR/build/linux/$FLUTTER_ARCH/release/CMakeCache.txt"
+if [ -f "$CMAKE_CACHE_FILE" ] && grep -q '/tmp/tmp\.' "$CMAKE_CACHE_FILE" 2>/dev/null; then
+  rm -f "$CMAKE_CACHE_FILE"
 fi
 
 log "Compilando Linux release"
@@ -79,8 +135,8 @@ BUNDLE_SRC="$ROOT_DIR/build/linux/$FLUTTER_ARCH/release/bundle"
 [ -x "$BUNDLE_SRC/$BIN_NAME" ] || fail "No se generó el bundle esperado en $BUNDLE_SRC"
 
 EMBEDDED_RDP_DEPS=""
-if ldd "$BUNDLE_SRC/$BIN_NAME" 2>/dev/null | grep -q 'libfreerdp3'; then
-  EMBEDDED_RDP_DEPS=", libfreerdp3-3, libwinpr3-3"
+if ldd "$BUNDLE_SRC/$BIN_NAME" 2>/dev/null | grep -qE 'libfreerdp3|libfreerdp-client3'; then
+  EMBEDDED_RDP_DEPS=", libfreerdp3-3, libfreerdp-client3-3, libwinpr3-3"
 fi
 
 log "Preparando paquete portable"
@@ -151,17 +207,25 @@ if command -v dpkg-deb >/dev/null 2>&1; then
     "$DEB_ROOT/DEBIAN" \
     "$DEB_ROOT/usr/bin" \
     "$DEB_ROOT/usr/lib/medlink-connect" \
-    "$DEB_ROOT/usr/share/applications" \
-    "$DEB_ROOT/usr/share/icons/hicolor/256x256/apps"
+    "$DEB_ROOT/usr/share/applications"
   cp -a "$STAGE_DIR/bundle/." "$DEB_ROOT/usr/lib/medlink-connect/"
-  if [ -f "$ICON_SRC" ]; then
-    cp "$ICON_SRC" "$DEB_ROOT/usr/share/icons/hicolor/256x256/apps/medlink-connect.png"
-  fi
+  find "$DEB_ROOT/usr/lib/medlink-connect" -type d -exec chmod 0755 {} +
+  find "$DEB_ROOT/usr/lib/medlink-connect" -type f -exec chmod 0644 {} +
+  chmod 0755 "$DEB_ROOT/usr/lib/medlink-connect/$BIN_NAME"
+  for icon_size in 16 32 64 128 256 512; do
+    icon_file="$ICON_DIR/app_icon_${icon_size}.png"
+    if [ -f "$icon_file" ]; then
+      icon_dest="$DEB_ROOT/usr/share/icons/hicolor/${icon_size}x${icon_size}/apps"
+      mkdir -p "$icon_dest"
+      cp "$icon_file" "$icon_dest/medlink-connect.png"
+      chmod 0644 "$icon_dest/medlink-connect.png"
+    fi
+  done
   cat > "$DEB_ROOT/usr/bin/medlink-connect" <<'EOF'
 #!/bin/sh
 exec /usr/lib/medlink-connect/medlink_connect "$@"
 EOF
-  chmod +x "$DEB_ROOT/usr/bin/medlink-connect"
+  chmod 0755 "$DEB_ROOT/usr/bin/medlink-connect"
   cat > "$DEB_ROOT/usr/share/applications/medlink-connect.desktop" <<'EOF'
 [Desktop Entry]
 Version=1.0
@@ -172,15 +236,18 @@ TryExec=/usr/bin/medlink-connect
 Icon=medlink-connect
 Terminal=false
 Type=Application
-Categories=Network;Utility;
-StartupWMClass=medlink_connect
+Categories=Network;RemoteAccess;
+StartupWMClass=com.medlinkconnect.medlink_connect
 EOF
+  chmod 0644 "$DEB_ROOT/usr/share/applications/medlink-connect.desktop"
+  INSTALLED_SIZE="$(du -sk "$DEB_ROOT" | awk '{print $1}')"
   cat > "$DEB_ROOT/DEBIAN/control" <<EOF
 Package: medlink-connect
 Version: $VERSION
 Section: net
 Priority: optional
 Architecture: $DEB_ARCH
+Installed-Size: $INSTALLED_SIZE
 Maintainer: MedLink Health Technology <soporte@medlink.local>
 Depends: libgtk-3-0t64 | libgtk-3-0, libsecret-1-0, xdg-utils, iproute2, iputils-ping$EMBEDDED_RDP_DEPS
 Recommends: remmina | freerdp3-x11, network-manager, pkexec | policykit-1, sudo
@@ -188,6 +255,29 @@ Description: Acceso guiado a escritorios remotos hospitalarios.
  Facilita la conexión Wi-Fi, el túnel dividido por rutas y el
  lanzamiento del cliente RDP.
 EOF
+  cat > "$DEB_ROOT/DEBIAN/postinst" <<'EOF'
+#!/bin/sh
+set -e
+if command -v update-desktop-database >/dev/null 2>&1; then
+  update-desktop-database -q /usr/share/applications || true
+fi
+if command -v gtk-update-icon-cache >/dev/null 2>&1; then
+  gtk-update-icon-cache -q -t -f /usr/share/icons/hicolor || true
+fi
+exit 0
+EOF
+  cat > "$DEB_ROOT/DEBIAN/postrm" <<'EOF'
+#!/bin/sh
+set -e
+if command -v update-desktop-database >/dev/null 2>&1; then
+  update-desktop-database -q /usr/share/applications || true
+fi
+if command -v gtk-update-icon-cache >/dev/null 2>&1; then
+  gtk-update-icon-cache -q -t -f /usr/share/icons/hicolor || true
+fi
+exit 0
+EOF
+  chmod 0755 "$DEB_ROOT/DEBIAN/postinst" "$DEB_ROOT/DEBIAN/postrm"
   dpkg-deb --build --root-owner-group "$DEB_ROOT" \
     "$DIST_DIR/medlink-connect_${VERSION}_${DEB_ARCH}.deb" >/dev/null
 fi

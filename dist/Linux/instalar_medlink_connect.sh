@@ -22,8 +22,8 @@ if command -v ldd >/dev/null 2>&1; then
         echo "AVISO: faltan bibliotecas del sistema necesarias para arrancar:"
         echo "$MISSING_LIBS" | sed 's/^/  - /'
         case "$MISSING_LIBS" in
-            *libfreerdp3*|*libwinpr3*)
-                echo "  Instálalas con: sudo apt install libfreerdp3-3 libwinpr3-3"
+            *libfreerdp3*|*libfreerdp-client3*|*libwinpr3*)
+                echo "  Instálalas con: sudo apt install libfreerdp3-3 libfreerdp-client3-3 libwinpr3-3"
                 ;;
         esac
         echo "  La aplicación puede arrancar sin RDP embebido, pero conviene completar la instalación."
@@ -71,7 +71,7 @@ if [ ! -f "$ICON_PATH" ]; then
 fi
 
 echo "[2/3] Registrando aplicación en el menú del sistema (.desktop)..."
-cat << EOF > "$DESKTOP_DIR/medlink_connect.desktop"
+cat << EOF > "$DESKTOP_DIR/medlink-connect.desktop"
 [Desktop Entry]
 Version=1.0
 Name=MedLink Connect
@@ -82,10 +82,14 @@ Path=$APP_DIR
 Terminal=false
 Type=Application
 Categories=Network;Utility;
-StartupWMClass=medlink_connect
+StartupWMClass=com.medlinkconnect.medlink_connect
 EOF
 
-chmod +x "$DESKTOP_DIR/medlink_connect.desktop"
+chmod +x "$DESKTOP_DIR/medlink-connect.desktop"
+rm -f "$DESKTOP_DIR/medlink_connect.desktop"
+if command -v update-desktop-database >/dev/null 2>&1; then
+    update-desktop-database -q "$DESKTOP_DIR" 2>/dev/null || true
+fi
 
 echo "[3/3] Creando acceso directo en el Escritorio..."
 USER_DESKTOP=""
@@ -103,9 +107,10 @@ if [ -z "$USER_DESKTOP" ] && [ -d "$TARGET_HOME/Desktop" ]; then
 fi
 
 if [ -n "$USER_DESKTOP" ]; then
-    cp "$DESKTOP_DIR/medlink_connect.desktop" "$USER_DESKTOP/"
-    chmod +x "$USER_DESKTOP/medlink_connect.desktop" 2>/dev/null || true
-    gio set "$USER_DESKTOP/medlink_connect.desktop" metadata::trusted true 2>/dev/null || true
+    rm -f "$USER_DESKTOP/medlink_connect.desktop"
+    cp "$DESKTOP_DIR/medlink-connect.desktop" "$USER_DESKTOP/"
+    chmod +x "$USER_DESKTOP/medlink-connect.desktop" 2>/dev/null || true
+    gio set "$USER_DESKTOP/medlink-connect.desktop" metadata::trusted true 2>/dev/null || true
 fi
 
 if [ "$(id -u)" -eq 0 ]; then
@@ -115,10 +120,10 @@ if [ "$(id -u)" -eq 0 ]; then
         "$TARGET_HOME/.local/share" \
         "$BIN_DIR" \
         "$DESKTOP_DIR" 2>/dev/null || true
-    chown -R "$TARGET_USER:$TARGET_GROUP" "$APP_DIR" "$DESKTOP_DIR/medlink_connect.desktop"
+    chown -R "$TARGET_USER:$TARGET_GROUP" "$APP_DIR" "$DESKTOP_DIR/medlink-connect.desktop"
     chown -h "$TARGET_USER:$TARGET_GROUP" "$BIN_DIR/medlink_connect" 2>/dev/null || true
-    if [ -n "$USER_DESKTOP" ] && [ -f "$USER_DESKTOP/medlink_connect.desktop" ]; then
-        chown "$TARGET_USER:$TARGET_GROUP" "$USER_DESKTOP/medlink_connect.desktop"
+    if [ -n "$USER_DESKTOP" ] && [ -f "$USER_DESKTOP/medlink-connect.desktop" ]; then
+        chown "$TARGET_USER:$TARGET_GROUP" "$USER_DESKTOP/medlink-connect.desktop"
     fi
 fi
 

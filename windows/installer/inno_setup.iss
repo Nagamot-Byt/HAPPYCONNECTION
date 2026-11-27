@@ -25,9 +25,9 @@ Source: "..\..\build\windows\x64\runner\Release\*"; DestDir: "{app}"; Flags: ign
 
 [Icons]
 Name: "{group}\MedLink Connect"; Filename: "{app}\medlink_connect.exe"
-Name: "{group}\MedLink Connect (Administrador)"; Filename: "{app}\medlink_connect_admin.bat"
+Name: "{group}\MedLink Connect (Administrador)"; Filename: "{app}\medlink_connect_admin.bat"; IconFilename: "{app}\medlink_connect.exe"
 Name: "{autodesktop}\MedLink Connect"; Filename: "{app}\medlink_connect.exe"; Tasks: desktopicon
-Name: "{autodesktop}\MedLink Connect (Administrador)"; Filename: "{app}\medlink_connect_admin.bat"; Tasks: desktopicon
+Name: "{autodesktop}\MedLink Connect (Administrador)"; Filename: "{app}\medlink_connect_admin.bat"; IconFilename: "{app}\medlink_connect.exe"; Tasks: desktopicon
 
 [Run]
 Filename: "{app}\medlink_connect.exe"; Description: "Ejecutar MedLink Connect"; Flags: nowait postinstall skipifsilent

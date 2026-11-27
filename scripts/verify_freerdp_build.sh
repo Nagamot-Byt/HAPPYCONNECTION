@@ -5,6 +5,7 @@
 #
 # Uso:
 #   ./scripts/verify_freerdp_build.sh            # compila + ejecuta el smoke test
+#   ./scripts/verify_freerdp_build.sh --stress   # también compila y ejecuta pruebas de presión
 #   ./scripts/verify_freerdp_build.sh --build-only
 #
 # Requiere: apt-get, dpkg-deb, g++ y conexión (o los .deb ya en la caché de apt).
@@ -12,9 +13,11 @@ set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 BUILD_ONLY=0
+RUN_STRESS=0
 for arg in "$@"; do
   case "$arg" in
     --build-only) BUILD_ONLY=1 ;;
+    --stress) RUN_STRESS=1 ;;
     *) echo "Argumento desconocido: $arg" >&2; exit 2 ;;
   esac
 done
@@ -59,3 +62,18 @@ fi
 
 echo "==> Ejecutando smoke test (host local, puerto cerrado)"
 LD_LIBRARY_PATH="$LIB_DIR" timeout 45 "$WORK_DIR/rdp_engine_smoke"
+
+if [[ "$RUN_STRESS" -eq 1 ]]; then
+  echo "==> Compilando rdp_engine_stress_test.cc"
+  "$CXX" -std=c++17 -O1 -Wall -Wextra -DMEDLINK_HAVE_FREERDP=1 \
+    -I"$INCLUDE_FREERDP" -I"$INCLUDE_WINPR" \
+    "$ROOT_DIR/linux/runner/rdp_engine.cc" \
+    "$ROOT_DIR/linux/runner/rdp_audio.cc" \
+    "$ROOT_DIR/linux/runner/rdp_engine_stress_test.cc" \
+    -o "$WORK_DIR/rdp_engine_stress" \
+    -L"$LIB_DIR" -l:libfreerdp3.so.3 -l:libfreerdp-client3.so.3 \
+    -l:libwinpr3.so.3 -lpthread -ldl
+
+  echo "==> Ejecutando pruebas de presión y funcionalidad (FreeRDP nativo)"
+  LD_LIBRARY_PATH="$LIB_DIR" timeout 90 "$WORK_DIR/rdp_engine_stress"
+fi

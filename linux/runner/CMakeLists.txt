@@ -14,6 +14,7 @@ add_executable(${BINARY_NAME}
   "route_manager_plugin.cc"
   "rdp_launcher_plugin.cc"
   "rdp_engine.cc"
+  "rdp_audio.cc"
   "rdp_session_plugin.cc"
   "network_diagnostics_plugin.cc"
   "wifi_manager_plugin.cc"
@@ -55,7 +56,7 @@ if(FREERDP3_FOUND AND WINPR3_FOUND AND FREERDP_CLIENT3_FOUND)
   message(STATUS "Embedded RDP enabled (FreeRDP ${FREERDP3_VERSION})")
   target_compile_definitions(${BINARY_NAME} PRIVATE MEDLINK_HAVE_FREERDP=1)
   target_link_libraries(${BINARY_NAME} PRIVATE PkgConfig::FREERDP3
-    PkgConfig::FREERDP_CLIENT3 PkgConfig::WINPR3)
+    PkgConfig::FREERDP_CLIENT3 PkgConfig::WINPR3 ${CMAKE_DL_LIBS})
 elseif(MEDLINK_REQUIRE_FREERDP)
   message(FATAL_ERROR "MEDLINK_REQUIRE_FREERDP=ON but freerdp3/winpr3/freerdp-client3 development packages were not found")
 else()
@@ -73,12 +74,14 @@ if(FREERDP3_FOUND AND WINPR3_FOUND AND FREERDP_CLIENT3_FOUND)
     add_executable(rdp_engine_smoke_test
       "rdp_engine_smoke_test.cc"
       "rdp_engine.cc"
+      "rdp_audio.cc"
     )
     apply_standard_settings(rdp_engine_smoke_test)
     target_include_directories(rdp_engine_smoke_test PRIVATE "${CMAKE_SOURCE_DIR}")
     target_compile_definitions(rdp_engine_smoke_test PRIVATE MEDLINK_HAVE_FREERDP=1)
     target_link_libraries(rdp_engine_smoke_test PRIVATE
-      PkgConfig::FREERDP3 PkgConfig::FREERDP_CLIENT3 PkgConfig::WINPR3 pthread)
+      PkgConfig::FREERDP3 PkgConfig::FREERDP_CLIENT3 PkgConfig::WINPR3 pthread
+      ${CMAKE_DL_LIBS})
     add_test(NAME rdp_engine_smoke COMMAND rdp_engine_smoke_test)
   endif()
 endif()

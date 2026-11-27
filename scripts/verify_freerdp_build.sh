@@ -46,10 +46,11 @@ echo "==> Compilando rdp_engine.cc + smoke test"
 "$CXX" -std=c++17 -O1 -Wall -Wextra -DMEDLINK_HAVE_FREERDP=1 \
   -I"$INCLUDE_FREERDP" -I"$INCLUDE_WINPR" \
   "$ROOT_DIR/linux/runner/rdp_engine.cc" \
+  "$ROOT_DIR/linux/runner/rdp_audio.cc" \
   "$ROOT_DIR/linux/runner/rdp_engine_smoke_test.cc" \
   -o "$WORK_DIR/rdp_engine_smoke" \
   -L"$LIB_DIR" -l:libfreerdp3.so.3 -l:libfreerdp-client3.so.3 \
-  -l:libwinpr3.so.3 -lpthread
+  -l:libwinpr3.so.3 -lpthread -ldl
 
 echo "==> Compilación correcta"
 if [[ "$BUILD_ONLY" -eq 1 ]]; then

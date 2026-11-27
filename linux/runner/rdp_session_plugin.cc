@@ -99,6 +99,19 @@ struct ChannelRef {
   FlMethodChannel* channel;
 };
 
+/// Keeps the texture registrar alive independently of SessionPlugin lifetime,
+/// so a detached engine worker cannot dereference a destroyed SessionPlugin.
+struct RegistrarRef {
+  explicit RegistrarRef(FlTextureRegistrar* value)
+      : textures(value != nullptr ? FL_TEXTURE_REGISTRAR(g_object_ref(value))
+                                  : nullptr) {}
+  ~RegistrarRef() { g_clear_object(&textures); }
+  RegistrarRef(const RegistrarRef&) = delete;
+  RegistrarRef& operator=(const RegistrarRef&) = delete;
+
+  FlTextureRegistrar* textures;
+};
+
 struct StateMessage {
   FlMethodChannel* channel = nullptr;
   int64_t session_id = 0;
@@ -212,10 +225,10 @@ void FreeFrame(gpointer data) {
   delete message;
 }
 
-void PostFrame(SessionPlugin* plugin, const std::shared_ptr<Session>& session) {
+void PostFrame(FlTextureRegistrar* textures,
+               const std::shared_ptr<Session>& session) {
   // Coalesce bursts of paint events into a single pending frame notification.
-  if (plugin == nullptr || plugin->textures == nullptr || session == nullptr ||
-      session->texture == nullptr) {
+  if (textures == nullptr || session == nullptr || session->texture == nullptr) {
     return;
   }
   if (session->frame_pending.exchange(true)) {
@@ -236,7 +249,7 @@ void PostFrame(SessionPlugin* plugin, const std::shared_ptr<Session>& session) {
   }
 
   auto* payload = new FrameMessage();
-  payload->textures = FL_TEXTURE_REGISTRAR(g_object_ref(plugin->textures));
+  payload->textures = FL_TEXTURE_REGISTRAR(g_object_ref(textures));
   payload->texture = FL_TEXTURE(g_object_ref(session->texture));
   payload->session = session;
   g_idle_add_full(G_PRIORITY_DEFAULT, DeliverFrame, payload, FreeFrame);
@@ -257,6 +270,7 @@ static gboolean medlink_texture_copy_pixels(FlPixelBufferTexture* texture,
                                             const uint8_t** out_buffer,
                                             uint32_t* width, uint32_t* height,
                                             GError** error) {
+  (void)error;
   MedlinkTexture* self = MEDLINK_TEXTURE(texture);
   TextureState* state = self->state;
   if (state == nullptr) {
@@ -352,15 +366,16 @@ std::shared_ptr<Session> CreateSession(SessionPlugin* plugin) {
   const std::weak_ptr<Session> weak_session = session;
 
   const auto channel = std::make_shared<ChannelRef>(plugin->channel);
+  const auto registrar = std::make_shared<RegistrarRef>(plugin->textures);
 
   session->engine.SetCallbacks(
       [channel, id](medlink::RdpEngine::State state,
                     const std::string& message) {
         PostState(channel->channel, id, state, message);
       },
-      [plugin, weak_session]() {
+      [registrar, weak_session]() {
         if (const auto session = weak_session.lock()) {
-          PostFrame(plugin, session);
+          PostFrame(registrar->textures, session);
         }
       });
   session->engine.SetClipboardCallback([channel, id](const std::string& text) {
@@ -394,6 +409,7 @@ void DestroySession(SessionPlugin* plugin, int64_t id) {
 
 void MethodCallHandler(FlMethodChannel* channel, FlMethodCall* method_call,
                        gpointer user_data) {
+  (void)channel;
   auto* plugin = static_cast<SessionPlugin*>(user_data);
   const gchar* method = fl_method_call_get_name(method_call);
   FlValue* args = fl_method_call_get_args(method_call);

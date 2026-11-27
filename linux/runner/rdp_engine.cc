@@ -1,4 +1,5 @@
 #include "rdp_engine.h"
+#include "rdp_audio.h"
 
 #include <algorithm>
 #include <atomic>
@@ -10,6 +11,8 @@
 
 #ifdef MEDLINK_HAVE_FREERDP
 
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wdeprecated-declarations"
 #include <freerdp/addin.h>
 #include <freerdp/channels/channels.h>
 #include <freerdp/channels/cliprdr.h>
@@ -24,6 +27,7 @@
 #include <freerdp/input.h>
 #include <freerdp/settings.h>
 #include <winpr/synch.h>
+#pragma GCC diagnostic pop
 
 #endif  // MEDLINK_HAVE_FREERDP
 
@@ -46,6 +50,7 @@ struct RdpEngineImpl {
 
   mutable std::mutex frame_mutex;
   std::vector<uint8_t> frame;
+  std::vector<uint8_t> staging_frame;
   uint32_t width = 0;
   uint32_t height = 0;
   bool has_frame = false;
@@ -320,25 +325,29 @@ BOOL EngineEndPaint(rdpContext* context) {
     return TRUE;
   }
 
+  const uint32_t width = static_cast<uint32_t>(gdi->width);
+  const uint32_t height = static_cast<uint32_t>(gdi->height);
+  const size_t row_bytes = static_cast<size_t>(width) * 4;
+  // Build the next frame off-lock on the RDP worker thread, then swap under
+  // frame_mutex in O(1) so CopyFrame on the UI thread is never stalled.
+  impl->staging_frame.resize(row_bytes * height);
+  for (uint32_t y = 0; y < height; ++y) {
+    const uint8_t* source =
+        gdi->primary_buffer + static_cast<size_t>(y) * gdi->stride;
+    uint8_t* destination =
+        impl->staging_frame.data() + static_cast<size_t>(y) * row_bytes;
+    std::memcpy(destination, source, row_bytes);
+    // FreeRDP does not populate the alpha channel for GDI surfaces. ORing a
+    // word at a time is ~4x cheaper than touching every byte.
+    uint32_t* pixels = reinterpret_cast<uint32_t*>(destination);
+    for (uint32_t x = 0; x < width; ++x) {
+      pixels[x] |= 0xFF000000u;
+    }
+  }
+
   {
     std::lock_guard<std::mutex> lock(impl->frame_mutex);
-    const uint32_t width = static_cast<uint32_t>(gdi->width);
-    const uint32_t height = static_cast<uint32_t>(gdi->height);
-    const size_t row_bytes = static_cast<size_t>(width) * 4;
-    impl->frame.resize(row_bytes * height);
-    for (uint32_t y = 0; y < height; ++y) {
-      const uint8_t* source =
-          gdi->primary_buffer + static_cast<size_t>(y) * gdi->stride;
-      uint8_t* destination =
-          impl->frame.data() + static_cast<size_t>(y) * row_bytes;
-      std::memcpy(destination, source, row_bytes);
-      // FreeRDP does not populate the alpha channel for GDI surfaces. ORing a
-      // word at a time is ~4x cheaper than touching every byte.
-      uint32_t* pixels = reinterpret_cast<uint32_t*>(destination);
-      for (uint32_t x = 0; x < width; ++x) {
-        pixels[x] |= 0xFF000000u;
-      }
-    }
+    std::swap(impl->frame, impl->staging_frame);
     impl->width = width;
     impl->height = height;
     impl->has_frame = true;
@@ -407,6 +416,12 @@ DWORD EngineVerifyCertificateEx(freerdp* instance, const char* host, UINT16 port
                                const char* common_name, const char* subject,
                                const char* issuer, const char* fingerprint,
                                DWORD flags) {
+  (void)instance;
+  (void)host;
+  (void)port;
+  (void)common_name;
+  (void)issuer;
+  (void)flags;
   RdpEngineImpl* impl = t_current;
   const std::string presented = fingerprint != nullptr ? fingerprint : "";
   if (impl == nullptr) {
@@ -462,7 +477,10 @@ void RunEngineInternal(RdpEngineImpl* impl) {
   }
   t_current = impl;
 
-  impl->clipboard_event = CreateEvent(nullptr, TRUE, FALSE, nullptr);
+  {
+    std::lock_guard<std::mutex> lock(impl->clipboard_mutex);
+    impl->clipboard_event = CreateEvent(nullptr, TRUE, FALSE, nullptr);
+  }
   if (instance->context->pubSub != nullptr) {
     PubSub_SubscribeChannelConnected(instance->context->pubSub,
                                     OnChannelConnected);
@@ -471,14 +489,15 @@ void RunEngineInternal(RdpEngineImpl* impl) {
   const RdpEngine::Config& config = impl->config;
   rdpSettings* settings = instance->context->settings;
 
-  // Clipboard is delivered through the cliprdr static channel. The addin
-  // provider is registered here because this engine creates the FreeRDP
-  // instance directly instead of using freerdp_client_context_new().
-  freerdp_register_addin_provider(freerdp_channels_load_static_addin_entry, 0);
+  // Clipboard and audio channels share FreeRDP's global addin provider chain,
+  // registered once inside RegisterAudioBackend() so reconnects keep both.
+  medlink::RegisterAudioBackend();
   instance->LoadChannels = freerdp_client_load_channels;
   const char* clipboard_channel = CLIPRDR_SVC_CHANNEL_NAME;
   freerdp_client_add_static_channel(settings, 1, &clipboard_channel);
   freerdp_settings_set_bool(settings, FreeRDP_RedirectClipboard, TRUE);
+  const char* audio_channel[] = {"rdpsnd", "sys:medlink", "latency:80"};
+  freerdp_client_add_static_channel(settings, 3, audio_channel);
 
   bool configured = true;
   bool failed = false;
@@ -564,11 +583,14 @@ cleanup:
     PubSub_UnsubscribeChannelConnected(instance->context->pubSub,
                                       OnChannelConnected);
   }
-  impl->cliprdr_context = nullptr;
-  impl->clipboard_ready = false;
-  if (impl->clipboard_event != nullptr) {
-    CloseHandle(static_cast<HANDLE>(impl->clipboard_event));
-    impl->clipboard_event = nullptr;
+  {
+    std::lock_guard<std::mutex> lock(impl->clipboard_mutex);
+    impl->cliprdr_context = nullptr;
+    impl->clipboard_ready = false;
+    if (impl->clipboard_event != nullptr) {
+      CloseHandle(static_cast<HANDLE>(impl->clipboard_event));
+      impl->clipboard_event = nullptr;
+    }
   }
   {
     std::lock_guard<std::mutex> lock(impl->instance_mutex);
@@ -604,11 +626,9 @@ void RdpEngine::SetClipboardCallback(ClipboardCallback on_clipboard) {
 }
 
 void RdpEngine::SetClipboardText(const std::string& utf8_text) {
-  {
-    std::lock_guard<std::mutex> lock(impl_->clipboard_mutex);
-    impl_->clipboard_text = utf8_text;
-    impl_->clipboard_pending = true;
-  }
+  std::lock_guard<std::mutex> lock(impl_->clipboard_mutex);
+  impl_->clipboard_text = utf8_text;
+  impl_->clipboard_pending = true;
   if (impl_->clipboard_event != nullptr) {
     SetEvent(static_cast<HANDLE>(impl_->clipboard_event));
   }
@@ -763,7 +783,9 @@ void RdpEngine::SetClipboardCallback(ClipboardCallback on_clipboard) {
   impl_->on_clipboard = std::move(on_clipboard);
 }
 
-void RdpEngine::SetClipboardText(const std::string& utf8_text) {}
+void RdpEngine::SetClipboardText(const std::string& utf8_text) {
+  (void)utf8_text;
+}
 
 bool RdpEngine::Start(const Config& config) {
   impl_->config = config;
@@ -781,18 +803,33 @@ bool RdpEngine::IsRunning() const { return false; }
 
 bool RdpEngine::CopyFrame(uint8_t* destination, uint32_t width,
                           uint32_t height) {
+  (void)destination;
+  (void)width;
+  (void)height;
   return false;
 }
 
 bool RdpEngine::GetFrameSize(uint32_t* width, uint32_t* height) const {
+  (void)width;
+  (void)height;
   return false;
 }
 
-void RdpEngine::SendMouse(uint16_t flags, uint16_t x, uint16_t y) {}
+void RdpEngine::SendMouse(uint16_t flags, uint16_t x, uint16_t y) {
+  (void)flags;
+  (void)x;
+  (void)y;
+}
 
-void RdpEngine::SendKey(uint16_t flags, uint8_t scancode) {}
+void RdpEngine::SendKey(uint16_t flags, uint8_t scancode) {
+  (void)flags;
+  (void)scancode;
+}
 
-void RdpEngine::SendUnicode(uint16_t flags, uint16_t codepoint) {}
+void RdpEngine::SendUnicode(uint16_t flags, uint16_t codepoint) {
+  (void)flags;
+  (void)codepoint;
+}
 
 #endif  // MEDLINK_HAVE_FREERDP
 

@@ -79,6 +79,25 @@ int main() {
     return 1;
   }
 
+  // Re-running on the same engine exercises addin provider preservation and
+  // clean state reset across reconnects.
+  saw_failure = false;
+  saw_connected = false;
+  if (!engine.Start(config)) {
+    std::fprintf(stderr, "FAIL: Start() rejected a stopped engine on reconnect\n");
+    return 1;
+  }
+  const auto reconnect_deadline = std::chrono::steady_clock::now() + kTimeout;
+  while (std::chrono::steady_clock::now() < reconnect_deadline) {
+    if (saw_failure.load()) break;
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+  }
+  engine.Stop();
+  if (!saw_failure.load() || saw_connected.load() || engine.IsRunning()) {
+    std::fprintf(stderr, "FAIL: second Start()/Stop() cycle behaved unexpectedly\n");
+    return 1;
+  }
+
   {
     std::lock_guard<std::mutex> lock(mutex);
     if (states.empty()) {

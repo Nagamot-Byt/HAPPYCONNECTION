@@ -20,6 +20,7 @@ void main() {
   const diagnosticsChannel =
       MethodChannel('com.medlinkconnect/network_diagnostics');
   const routeChannel = MethodChannel('com.medlinkconnect/route_manager');
+  const rdpSessionChannel = MethodChannel('com.medlinkconnect/rdp_session');
 
   testWidgets('app boots with native plugins registered', (tester) async {
     SharedPreferences.setMockInitialValues({});
@@ -58,6 +59,24 @@ void main() {
     expect(interfaces, isNotEmpty);
     expect(info, isNotNull);
     expect(info, contains('interfaceName'));
+  });
+
+  testWidgets('embedded RDP session plugin reports availability and texture',
+      (tester) async {
+    final available =
+        await rdpSessionChannel.invokeMethod<bool>('isEmbeddedRdpAvailable');
+    expect(available, isNotNull);
+    if (Platform.isLinux && available == true) {
+      final created = await rdpSessionChannel
+          .invokeMethod<Map<dynamic, dynamic>>('createSession');
+      expect(created, isNotNull);
+      final sessionId = created!['sessionId'];
+      final textureId = created['textureId'];
+      expect(sessionId, isA<int>());
+      expect(textureId, isA<int>());
+      await rdpSessionChannel
+          .invokeMethod<bool>('destroySession', {'sessionId': sessionId});
+    }
   });
 
   testWidgets(

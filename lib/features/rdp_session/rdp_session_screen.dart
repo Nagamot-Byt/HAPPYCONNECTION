@@ -346,7 +346,7 @@ class _RdpSessionScreenState extends State<RdpSessionScreen> {
   }
 
   Future<void> _connect() async {
-    if (_busy) return;
+    if (_busy || _state == RdpSessionState.connecting) return;
     _retryTimer?.cancel();
     final target = _targetDesktopSize();
     _password = _passwordController.text;
@@ -589,6 +589,7 @@ class _RdpSessionScreenState extends State<RdpSessionScreen> {
 
   Widget _buildConnectPanel(AppLocalizations l10n) {
     final theme = Theme.of(context);
+    final connecting = _busy || _state == RdpSessionState.connecting;
     final target = widget.request.username.isEmpty
         ? '${widget.request.host}:${widget.request.port}'
         : '${widget.request.username}@${widget.request.host}:${widget.request.port}';
@@ -617,7 +618,7 @@ class _RdpSessionScreenState extends State<RdpSessionScreen> {
                   TextField(
                     controller: _passwordController,
                     obscureText: true,
-                    enabled: !_busy,
+                    enabled: !connecting,
                     decoration: InputDecoration(
                       labelText: l10n.rdpSessionPasswordLabel,
                       helperText: l10n.rdpSessionPasswordHint,
@@ -630,11 +631,11 @@ class _RdpSessionScreenState extends State<RdpSessionScreen> {
                     title: Text(l10n.rdpSessionIgnoreCertificate),
                     subtitle: Text(l10n.rdpSessionIgnoreCertificateHint),
                     value: _ignoreCertificate,
-                    onChanged: _busy
+                    onChanged: connecting
                         ? null
                         : (value) => setState(() => _ignoreCertificate = value),
                   ),
-                  if (_trustedFingerprint.isNotEmpty && !_busy)
+                  if (_trustedFingerprint.isNotEmpty && !connecting)
                     Align(
                       alignment: Alignment.centerLeft,
                       child: TextButton.icon(
@@ -679,8 +680,9 @@ class _RdpSessionScreenState extends State<RdpSessionScreen> {
                   ],
                   const SizedBox(height: 20),
                   FilledButton.icon(
-                    onPressed: _busy || _sessionUnavailable ? null : _connect,
-                    icon: _busy
+                    onPressed:
+                        connecting || _sessionUnavailable ? null : _connect,
+                    icon: connecting
                         ? const SizedBox(
                             width: 16,
                             height: 16,

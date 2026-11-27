@@ -41,6 +41,7 @@ struct Session {
   int64_t id = 0;
   medlink::RdpEngine engine;
   MedlinkTexture* texture = nullptr;
+  std::atomic<bool> destroyed{false};
   std::atomic<bool> frame_pending{false};
   std::mutex frame_time_mutex;
   std::chrono::steady_clock::time_point last_frame_time{};
@@ -204,9 +205,10 @@ struct FrameMessage {
 gboolean DeliverFrame(gpointer data) {
   auto* message = static_cast<FrameMessage*>(data);
   const auto session = message->session;
-  if (session != nullptr) {
-    session->frame_pending.store(false);
+  if (session == nullptr || session->destroyed.load()) {
+    return G_SOURCE_REMOVE;
   }
+  session->frame_pending.store(false);
   if (message->textures != nullptr && message->texture != nullptr) {
     fl_texture_registrar_mark_texture_frame_available(
         message->textures, message->texture);
@@ -228,7 +230,8 @@ void FreeFrame(gpointer data) {
 void PostFrame(FlTextureRegistrar* textures,
                const std::shared_ptr<Session>& session) {
   // Coalesce bursts of paint events into a single pending frame notification.
-  if (textures == nullptr || session == nullptr || session->texture == nullptr) {
+  if (textures == nullptr || session == nullptr || session->destroyed.load() ||
+      session->texture == nullptr) {
     return;
   }
   if (session->frame_pending.exchange(true)) {
@@ -393,6 +396,7 @@ void DestroySession(SessionPlugin* plugin, int64_t id) {
   }
 
   const std::shared_ptr<Session> session = it->second;
+  session->destroyed.store(true);
   session->engine.Stop();
   if (session->texture != nullptr) {
     if (session->texture->state != nullptr) {
@@ -577,6 +581,7 @@ void PluginDestroyed(gpointer data) {
 
   for (auto& entry : plugin->sessions) {
     const std::shared_ptr<Session>& session = entry.second;
+    session->destroyed.store(true);
     session->engine.Stop();
     if (session->texture != nullptr) {
       if (session->texture->state != nullptr) {

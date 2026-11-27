@@ -21,11 +21,13 @@ class FakeRdpSession implements RdpSession {
     this.startSucceeds = true,
     this.createFails = false,
     this.dropAfterConnect = false,
+    this.emitConnectedOnConnect = true,
   });
 
   bool available;
   bool startSucceeds;
   bool createFails;
+  bool emitConnectedOnConnect;
 
   /// Emulates a server that accepts the connection and drops it right away, so
   /// the screen never sees a `connected` state and its retries add up.
@@ -95,6 +97,9 @@ class FakeRdpSession implements RdpSession {
     lastHeight = height;
     if (!startSucceeds) {
       throw StateError('sin conexión');
+    }
+    if (!emitConnectedOnConnect) {
+      return;
     }
     _events.add(RdpSessionEvent(
       sessionId,
@@ -569,5 +574,26 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(session.connectCount, 1);
+  });
+
+  testWidgets('keeps connect disabled while native handshake is connecting',
+      (tester) async {
+    final session = FakeRdpSession(emitConnectedOnConnect: false);
+    await pumpScreen(tester, session);
+
+    await tester.tap(find.text('Conectar'));
+    await tester.pump();
+    session.emit(const RdpSessionEvent(5, RdpSessionState.connecting));
+    await tester.pump();
+
+    final button = tester.widget<FilledButton>(
+      find.byWidgetPredicate((widget) => widget is FilledButton),
+    );
+    expect(button.onPressed, isNull);
+    expect(find.byType(CircularProgressIndicator), findsOneWidget);
+
+    session.emit(const RdpSessionEvent(5, RdpSessionState.connected));
+    await tester.pumpAndSettle();
+    expect(find.byType(Texture), findsOneWidget);
   });
 }

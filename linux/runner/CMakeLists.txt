@@ -96,5 +96,18 @@ if(FREERDP3_FOUND AND WINPR3_FOUND AND FREERDP_CLIENT3_FOUND)
       PkgConfig::FREERDP3 PkgConfig::FREERDP_CLIENT3 PkgConfig::WINPR3 pthread
       ${CMAKE_DL_LIBS})
     add_test(NAME rdp_engine_stress COMMAND rdp_engine_stress_test)
+
+    add_executable(rdp_engine_e2e_test
+      "rdp_engine_e2e_test.cc"
+      "rdp_engine.cc"
+      "rdp_audio.cc"
+    )
+    apply_standard_settings(rdp_engine_e2e_test)
+    target_include_directories(rdp_engine_e2e_test PRIVATE "${CMAKE_SOURCE_DIR}")
+    target_compile_definitions(rdp_engine_e2e_test PRIVATE MEDLINK_HAVE_FREERDP=1)
+    target_link_libraries(rdp_engine_e2e_test PRIVATE
+      PkgConfig::FREERDP3 PkgConfig::FREERDP_CLIENT3 PkgConfig::WINPR3 pthread
+      ${CMAKE_DL_LIBS})
+    add_test(NAME rdp_engine_e2e COMMAND rdp_engine_e2e_test)
   endif()
 endif()

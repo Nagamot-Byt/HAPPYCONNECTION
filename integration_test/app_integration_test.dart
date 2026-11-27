@@ -2,10 +2,14 @@ import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_gen/gen_l10n/app_localizations.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:integration_test/integration_test.dart';
 import 'package:medlink_connect/core/injection.dart';
+import 'package:medlink_connect/core/rdp_session.dart';
 import 'package:medlink_connect/core/wifi_manager.dart';
+import 'package:medlink_connect/features/rdp_session/default_rdp_session.dart';
+import 'package:medlink_connect/features/rdp_session/rdp_session_screen.dart';
 import 'package:medlink_connect/features/ui/home_controller.dart';
 import 'package:medlink_connect/features/ui/widgets/network_diagnostics_view.dart';
 import 'package:medlink_connect/main.dart';
@@ -67,16 +71,85 @@ void main() {
         await rdpSessionChannel.invokeMethod<bool>('isEmbeddedRdpAvailable');
     expect(available, isNotNull);
     if (Platform.isLinux && available == true) {
-      final created = await rdpSessionChannel
-          .invokeMethod<Map<dynamic, dynamic>>('createSession');
-      expect(created, isNotNull);
-      final sessionId = created!['sessionId'];
-      final textureId = created['textureId'];
-      expect(sessionId, isA<int>());
-      expect(textureId, isA<int>());
-      await rdpSessionChannel
-          .invokeMethod<bool>('destroySession', {'sessionId': sessionId});
+      final session = DefaultRdpSession();
+      final events = <RdpSessionEvent>[];
+      final sub = session.events.listen(events.add);
+
+      final handle = await session.createSession();
+      expect(handle.sessionId, greaterThan(0));
+      expect(handle.textureId, greaterThanOrEqualTo(0));
+
+      await session.connect(
+        sessionId: handle.sessionId,
+        request: const RdpSessionRequest(
+          host: '127.0.0.1',
+          port: 9,
+          username: 'integration',
+        ),
+        width: 1280,
+        height: 720,
+      );
+
+      final deadline = DateTime.now().add(const Duration(seconds: 10));
+      while (!events.any((e) =>
+              e.state == RdpSessionState.failed ||
+              e.state == RdpSessionState.disconnected) &&
+          DateTime.now().isBefore(deadline)) {
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+      }
+
+      expect(
+        events.map((e) => e.state),
+        containsAllInOrder([RdpSessionState.connecting, RdpSessionState.failed]),
+      );
+
+      await session.sendMouse(
+          sessionId: handle.sessionId, flags: 0x0800, x: 10, y: 10);
+      await session.sendKey(
+          sessionId: handle.sessionId, flags: 0, scancode: 0x1C);
+      await session.sendUnicode(
+          sessionId: handle.sessionId, flags: 0, codepoint: 0x00F1);
+      await session.setClipboard(sessionId: handle.sessionId, text: 'audit');
+      await session.disconnect(sessionId: handle.sessionId);
+
+      await sub.cancel();
+      await session.dispose();
     }
+  });
+
+  testWidgets('RdpSessionScreen opens natively and exposes external fallback',
+      (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    if (!getIt.isRegistered<RdpSession>()) {
+      await configureDependencies();
+    }
+    await tester.pumpWidget(
+      const MaterialApp(
+        locale: Locale('es'),
+        supportedLocales: AppLocalizations.supportedLocales,
+        localizationsDelegates: AppLocalizations.localizationsDelegates,
+        home: RdpSessionScreen(
+          request: RdpSessionRequest(
+            host: '127.0.0.1',
+            port: 9,
+            username: 'integration',
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle(const Duration(seconds: 2));
+
+    expect(find.byType(TextField), findsOneWidget);
+    final connectFinder = find.byType(FilledButton);
+    expect(connectFinder, findsOneWidget);
+    await tester.tap(connectFinder);
+
+    final deadline = DateTime.now().add(const Duration(seconds: 10));
+    while (find.byType(OutlinedButton).evaluate().isEmpty &&
+        DateTime.now().isBefore(deadline)) {
+      await tester.pump(const Duration(milliseconds: 100));
+    }
+    expect(find.byType(OutlinedButton), findsOneWidget);
   });
 
   testWidgets(

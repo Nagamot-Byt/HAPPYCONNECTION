@@ -5,7 +5,7 @@
 #
 # Uso:
 #   ./scripts/verify_freerdp_build.sh            # compila + ejecuta el smoke test
-#   ./scripts/verify_freerdp_build.sh --stress   # también compila y ejecuta pruebas de presión
+#   ./scripts/verify_freerdp_build.sh --stress   # también ejecuta pruebas de presión y TLS E2E
 #   ./scripts/verify_freerdp_build.sh --build-only
 #
 # Requiere: apt-get, dpkg-deb, g++ y conexión (o los .deb ya en la caché de apt).
@@ -76,4 +76,17 @@ if [[ "$RUN_STRESS" -eq 1 ]]; then
 
   echo "==> Ejecutando pruebas de presión y funcionalidad (FreeRDP nativo)"
   LD_LIBRARY_PATH="$LIB_DIR" timeout 90 "$WORK_DIR/rdp_engine_stress"
+
+  echo "==> Compilando rdp_engine_e2e_test.cc"
+  "$CXX" -std=c++17 -O1 -Wall -Wextra -DMEDLINK_HAVE_FREERDP=1 \
+    -I"$INCLUDE_FREERDP" -I"$INCLUDE_WINPR" \
+    "$ROOT_DIR/linux/runner/rdp_engine.cc" \
+    "$ROOT_DIR/linux/runner/rdp_audio.cc" \
+    "$ROOT_DIR/linux/runner/rdp_engine_e2e_test.cc" \
+    -o "$WORK_DIR/rdp_engine_e2e" \
+    -L"$LIB_DIR" -l:libfreerdp3.so.3 -l:libfreerdp-client3.so.3 \
+    -l:libwinpr3.so.3 -lpthread -ldl
+
+  echo "==> Ejecutando pruebas E2E TLS/TOFU/audio (FreeRDP nativo)"
+  LD_LIBRARY_PATH="$LIB_DIR" timeout 90 "$WORK_DIR/rdp_engine_e2e"
 fi

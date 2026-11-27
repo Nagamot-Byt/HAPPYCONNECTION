@@ -184,6 +184,19 @@ class ServerSelectionPanel extends StatelessWidget {
                 ),
               ],
             ),
+            if (controller.embeddedRdpSupported)
+              SwitchListTile(
+                key: const ValueKey('embedded-rdp-toggle'),
+                value: controller.preferEmbeddedRdp,
+                contentPadding: EdgeInsets.zero,
+                title: Text(l10n.useEmbeddedRdpClient),
+                subtitle: Text(l10n.useEmbeddedRdpClientSubtitle),
+                onChanged: controller.busy
+                    ? null
+                    : (value) {
+                        controller.preferEmbeddedRdp = value;
+                      },
+              ),
             if (controller.rdpProfileSupported) ...[
               DropdownButtonFormField<String>(
                 value: controller.rdpProfile,

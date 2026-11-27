@@ -55,6 +55,7 @@ class HomeController extends ChangeNotifier {
 
   bool _disposed = false;
   bool _embeddedRdpAvailable = false;
+  bool _preferEmbeddedRdp = true;
 
   RdpSessionRequest? _pendingSession;
   bool _sessionActive = false;
@@ -97,6 +98,15 @@ class HomeController extends ChangeNotifier {
   /// This is resolved at runtime from the native backend instead of assuming
   /// Linux, so builds without FreeRDP fall back to an external client.
   bool get embeddedRdpSupported => _embeddedRdpAvailable;
+
+  /// Allows callers to force the external RDP client even when the embedded
+  /// engine is compiled in.
+  bool get preferEmbeddedRdp => _preferEmbeddedRdp;
+  set preferEmbeddedRdp(bool value) {
+    if (_preferEmbeddedRdp == value) return;
+    _preferEmbeddedRdp = value;
+    _notify();
+  }
 
   void _notify() {
     if (!_disposed) notifyListeners();
@@ -540,7 +550,7 @@ class HomeController extends ChangeNotifier {
             l10n.guidanceWifiReadyBullet4,
           ],
         );
-        await saveSettings();
+        await _saveSettingsSafely();
       } else {
         setGuidance(
           l10n.guidanceWifiFailedTitle,
@@ -800,7 +810,7 @@ class HomeController extends ChangeNotifier {
     log(l10n.logTroubleshooterStart);
 
     try {
-      await saveSettings();
+      await _saveSettingsSafely();
       WifiConnectionInfo? wifiInfo;
       if (_isWifiSupported) {
         wifiInfo = await syncCurrentWifiInfo(silent: true);
@@ -1121,6 +1131,8 @@ class HomeController extends ChangeNotifier {
         } catch (_) {}
       }
 
+      final useEmbedded = embeddedRdpSupported && _preferEmbeddedRdp;
+
       await for (final state in workflowService.connect(
         host: host,
         user: user,
@@ -1130,8 +1142,8 @@ class HomeController extends ChangeNotifier {
         iface: iface,
         resolvedPort: port,
         attempt: attempt,
-        useEmbeddedSession: embeddedRdpSupported,
-        embeddedSessionHandler: embeddedRdpSupported
+        useEmbeddedSession: useEmbedded,
+        embeddedSessionHandler: useEmbedded
             ? (request) async {
                 _pendingSession = request;
                 _sessionActive = true;

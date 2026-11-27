@@ -144,14 +144,17 @@ class _RdpSessionScreenState extends State<RdpSessionScreen> {
 
     switch (event.state) {
       case RdpSessionState.certificate:
+        _retryTimer?.cancel();
         unawaited(_askAboutCertificate(event.message ?? ''));
       case RdpSessionState.connected:
+        _retryTimer?.cancel();
         _reconnectAttempts = 0;
         _startClipboardSync();
+      case RdpSessionState.connecting:
+        _retryTimer?.cancel();
       case RdpSessionState.disconnected:
         _scheduleReconnect();
       case RdpSessionState.idle:
-      case RdpSessionState.connecting:
       case RdpSessionState.failed:
         break;
     }
@@ -344,6 +347,7 @@ class _RdpSessionScreenState extends State<RdpSessionScreen> {
 
   Future<void> _connect() async {
     if (_busy) return;
+    _retryTimer?.cancel();
     final target = _targetDesktopSize();
     _password = _passwordController.text;
     _manualDisconnect = false;
@@ -419,6 +423,30 @@ class _RdpSessionScreenState extends State<RdpSessionScreen> {
       await Clipboard.setData(ClipboardData(text: event.text));
     } catch (_) {
       // Writing the local clipboard is best-effort.
+    }
+  }
+
+  Future<void> _sendCtrlAltDel() async {
+    final handle = _handle;
+    if (handle == null || _state != RdpSessionState.connected) return;
+    const keys = <(int scancode, bool extended)>[
+      (0x1D, false), // Left Ctrl
+      (0x38, false), // Left Alt
+      (0x53, true), // Delete
+    ];
+    for (final key in keys) {
+      await _session.sendKey(
+        sessionId: handle.sessionId,
+        flags: key.$2 ? 0x0100 : 0,
+        scancode: key.$1,
+      );
+    }
+    for (final key in keys.reversed) {
+      await _session.sendKey(
+        sessionId: handle.sessionId,
+        flags: 0x8000 | (key.$2 ? 0x0100 : 0),
+        scancode: key.$1,
+      );
     }
   }
 
@@ -526,12 +554,23 @@ class _RdpSessionScreenState extends State<RdpSessionScreen> {
               label: Text(_statusText(l10n)),
             ),
           ),
-          if (connected)
+          if (connected) ...[
+            IconButton(
+              tooltip: 'Ctrl+Alt+Del',
+              onPressed: _sendCtrlAltDel,
+              icon: const Icon(Icons.keyboard_alt_outlined),
+            ),
+            IconButton(
+              tooltip: l10n.rdpSessionReconnect,
+              onPressed: _busy ? null : _connect,
+              icon: const Icon(Icons.refresh),
+            ),
             IconButton(
               tooltip: l10n.rdpSessionDisconnect,
               onPressed: _disconnect,
               icon: const Icon(Icons.link_off),
             ),
+          ],
           const SizedBox(width: 8),
         ],
       ),
@@ -611,7 +650,9 @@ class _RdpSessionScreenState extends State<RdpSessionScreen> {
                       style: TextStyle(color: theme.colorScheme.error),
                     ),
                   ],
-                  if (_sessionUnavailable || _sessionCreationFailed) ...[
+                  if (_sessionUnavailable ||
+                      _sessionCreationFailed ||
+                      _state == RdpSessionState.failed) ...[
                     const SizedBox(height: 8),
                     OutlinedButton.icon(
                       onPressed: _busy ? null : _launchExternal,
@@ -685,6 +726,8 @@ class _RemoteDesktop extends StatefulWidget {
 
 class _RemoteDesktopState extends State<_RemoteDesktop> {
   final FocusNode _focusNode = FocusNode(debugLabel: 'rdp-session');
+  final Map<PhysicalKeyboardKey, ({int code, bool extended})>
+      _pressedScancodes = {};
   int _activeButton = 0;
   int _lastX = 0;
   int _lastY = 0;
@@ -703,6 +746,7 @@ class _RemoteDesktopState extends State<_RemoteDesktop> {
   }
 
   void _sendMouse(PointerEvent event, Size size, int flags) {
+    if (size.isEmpty) return;
     final x = ((event.localPosition.dx / size.width) * widget.desktopWidth)
         .clamp(0, widget.desktopWidth - 1)
         .round();
@@ -727,6 +771,19 @@ class _RemoteDesktopState extends State<_RemoteDesktop> {
       return KeyEventResult.ignored;
     }
 
+    if (isUp) {
+      final tracked = _pressedScancodes.remove(event.physicalKey);
+      if (tracked != null) {
+        final flags = 0x8000 | (tracked.extended ? 0x0100 : 0);
+        unawaited(widget.session.sendKey(
+          sessionId: widget.sessionId,
+          flags: flags,
+          scancode: tracked.code,
+        ));
+        return KeyEventResult.handled;
+      }
+    }
+
     final keyboard = HardwareKeyboard.instance;
     final hasCommandModifier = keyboard.isControlPressed ||
         keyboard.isAltPressed ||
@@ -743,6 +800,9 @@ class _RemoteDesktopState extends State<_RemoteDesktop> {
       scancode = _printableScancodeFor(event.logicalKey);
     }
     if (scancode != null) {
+      if (isDown || isRepeat) {
+        _pressedScancodes[event.physicalKey] = scancode;
+      }
       final flags = (isUp ? 0x8000 : 0) | (scancode.extended ? 0x0100 : 0);
       unawaited(widget.session.sendKey(
         sessionId: widget.sessionId,
@@ -755,20 +815,23 @@ class _RemoteDesktopState extends State<_RemoteDesktop> {
     if (isDown || isRepeat) {
       final character = event.character;
       if (character != null && character.isNotEmpty) {
-        final unit = character.codeUnitAt(0);
-        if (unit >= 0x20 && unit != 0x7F) {
-          unawaited(widget.session.sendUnicode(
-            sessionId: widget.sessionId,
-            flags: 0,
-            codepoint: unit,
-          ));
-          unawaited(widget.session.sendUnicode(
-            sessionId: widget.sessionId,
-            flags: 0x8000,
-            codepoint: unit,
-          ));
-          return KeyEventResult.handled;
+        var sent = false;
+        for (final rune in character.runes) {
+          if (rune >= 0x20 && rune != 0x7F && rune <= 0xFFFF) {
+            unawaited(widget.session.sendUnicode(
+              sessionId: widget.sessionId,
+              flags: 0,
+              codepoint: rune,
+            ));
+            unawaited(widget.session.sendUnicode(
+              sessionId: widget.sessionId,
+              flags: 0x8000,
+              codepoint: rune,
+            ));
+            sent = true;
+          }
         }
+        if (sent) return KeyEventResult.handled;
       }
     }
 
@@ -799,6 +862,9 @@ class _RemoteDesktopState extends State<_RemoteDesktop> {
                   final button = _buttonFlag(event.buttons) ?? 0x1000;
                   _activeButton = button;
                   _sendMouse(event, size, 0x8000 | button);
+                },
+                onPointerHover: (event) {
+                  _sendMouse(event, size, 0x0800);
                 },
                 onPointerMove: (event) {
                   final flags =

@@ -873,5 +873,7 @@
     }
   },
   "guidanceCancelledTitle": "Conexión cancelada",
-  "guidanceCancelledBullet": "No se modificó la configuración de red del equipo."
+  "guidanceCancelledBullet": "No se modificó la configuración de red del equipo.",
+  "useEmbeddedRdpClient": "Usar cliente RDP integrado",
+  "useEmbeddedRdpClientSubtitle": "Abre el escritorio remoto dentro de la aplicación; desactívalo para usar Remmina o xfreerdp."
 }

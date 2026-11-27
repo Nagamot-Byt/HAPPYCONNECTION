@@ -460,5 +460,7 @@
     }
   },
   "guidanceCancelledTitle": "Connection cancelled",
-  "guidanceCancelledBullet": "The computer's network configuration was not changed."
+  "guidanceCancelledBullet": "The computer's network configuration was not changed.",
+  "useEmbeddedRdpClient": "Use integrated RDP client",
+  "useEmbeddedRdpClientSubtitle": "Opens the remote desktop inside the app; turn off to use Remmina or xfreerdp."
 }

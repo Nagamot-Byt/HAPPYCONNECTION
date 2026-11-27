@@ -12,6 +12,7 @@ import 'package:medlink_connect/core/connection_workflow_service.dart';
 import 'package:medlink_connect/core/exceptions.dart';
 import 'package:medlink_connect/core/network_diagnostics.dart';
 import 'package:medlink_connect/core/rdp_launcher.dart';
+import 'package:medlink_connect/core/rdp_session.dart';
 import 'package:medlink_connect/core/route_manager.dart';
 import 'package:medlink_connect/core/settings_storage.dart';
 import 'package:medlink_connect/core/wifi_manager.dart';
@@ -35,6 +36,8 @@ class MockConnectionWorkflowService extends Mock
 class MockWifiManager extends Mock implements WifiManager {}
 
 class MockSettingsStorage extends Mock implements SettingsStorage {}
+
+class MockRdpSession extends Mock implements RdpSession {}
 
 void main() {
   late MockNetworkDiagnostics mockNetworkDiagnostics;
@@ -700,6 +703,62 @@ void main() {
         await tester.pumpAndSettle();
 
         expect(controller.rdpProfile, 'speed');
+      } finally {
+        debugDefaultTargetPlatformOverride = null;
+      }
+    });
+
+    testWidgets('toggles embedded vs external RDP client when supported',
+        (tester) async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.linux;
+      try {
+        final mockSession = MockRdpSession();
+        when(() => mockSession.isAvailable()).thenAnswer((_) async => true);
+        final embeddedController = HomeController(
+          settings: mockSettingsStorage,
+          wifiManager: mockWifiManager,
+          routeManager: mockRouteManager,
+          networkDiagnostics: mockNetworkDiagnostics,
+          rdpLauncher: mockRdpLauncher,
+          rdpSession: mockSession,
+          workflowService: mockWorkflowService,
+          l10n: AppLocalizationsEs(),
+        );
+        addTearDown(embeddedController.dispose);
+
+        stubStorageDefaults();
+        when(() => mockWifiManager.scanNetworks()).thenAnswer((_) async => []);
+        when(() => mockWifiManager.getCurrentConnectionInfo()).thenAnswer(
+          (_) async => const WifiConnectionInfo(
+            ssid: '',
+            interfaceName: '',
+            gateway: '',
+          ),
+        );
+        await embeddedController.init();
+
+        await tester.pumpWidget(
+          ChangeNotifierProvider<HomeController>.value(
+            value: embeddedController,
+            child: const MaterialApp(
+              locale: Locale('es'),
+              supportedLocales: AppLocalizations.supportedLocales,
+              localizationsDelegates: AppLocalizations.localizationsDelegates,
+              home: Scaffold(
+                body: SingleChildScrollView(child: ServerSelectionPanel()),
+              ),
+            ),
+          ),
+        );
+
+        final toggle = find.byKey(const ValueKey('embedded-rdp-toggle'));
+        expect(toggle, findsOneWidget);
+        expect(embeddedController.preferEmbeddedRdp, isTrue);
+
+        await tester.tap(toggle);
+        await tester.pump();
+
+        expect(embeddedController.preferEmbeddedRdp, isFalse);
       } finally {
         debugDefaultTargetPlatformOverride = null;
       }

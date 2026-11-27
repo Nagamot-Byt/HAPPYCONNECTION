@@ -261,6 +261,31 @@ void main() {
     expect(find.text('Error de conexión'), findsOneWidget);
     expect(find.textContaining('sin conexión'), findsOneWidget);
     expect(find.text('Reconectar'), findsOneWidget);
+    expect(find.text('Abrir con cliente externo'), findsOneWidget);
+  });
+
+  testWidgets('sends Ctrl+Alt+Del sequence from the connected toolbar',
+      (tester) async {
+    final session = FakeRdpSession();
+    await pumpScreen(tester, session);
+
+    await tester.tap(find.text('Conectar'));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byTooltip('Ctrl+Alt+Del'));
+    await tester.pump();
+
+    expect(
+      session.keyEvents,
+      containsAllInOrder([
+        (0, 0x1D),
+        (0, 0x38),
+        (0x0100, 0x53),
+        (0x8100, 0x53),
+        (0x8000, 0x38),
+        (0x8000, 0x1D),
+      ]),
+    );
   });
 
   testWidgets('asks for confirmation when the server certificate is unknown',
@@ -436,9 +461,13 @@ void main() {
     await tester.sendEventToBinding(pointer.scroll(const Offset(0, -120)));
     await tester.pump();
 
-    // Press and release of the primary button, the drag move and the wheel.
-    expect(session.mouseEvents, hasLength(greaterThanOrEqualTo(4)));
+    // Press and release of the primary button, the drag move, hover and wheel.
+    expect(session.mouseEvents, hasLength(greaterThanOrEqualTo(5)));
     expect(session.mouseEvents.first.$1 & 0x8000, isNonZero);
+    expect(
+      session.mouseEvents.any((event) => event.$1 == 0x0800),
+      isTrue,
+    );
     expect(
       session.mouseEvents.any((event) => event.$1 & 0x0200 != 0),
       isTrue,
@@ -460,12 +489,22 @@ void main() {
     expect(session.keyEvents, contains((0, 0x1C)));
 
     // Command combinations are sent as physical scancodes so they trigger
-    // shortcuts on the remote side.
+    // shortcuts on the remote side, and releasing the modifier first still
+    // releases the pressed key.
     await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
-    await tester.sendKeyEvent(LogicalKeyboardKey.keyC, character: 'c');
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.keyC);
     await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.keyC);
     await tester.pump();
-    expect(session.keyEvents, contains((0, 0x2E)));
+    expect(
+      session.keyEvents,
+      containsAllInOrder([
+        (0, 0x1D),
+        (0, 0x2E),
+        (0x8000, 0x1D),
+        (0x8000, 0x2E),
+      ]),
+    );
 
     await tester.sendKeyEvent(LogicalKeyboardKey.keyA, character: 'a');
     await tester.pump();
@@ -508,5 +547,27 @@ void main() {
       find.textContaining('Reconectando automáticamente (intento 3 de 3)'),
       findsOneWidget,
     );
+  });
+
+  testWidgets('cancels pending auto-reconnect once a manual reconnect connects',
+      (tester) async {
+    final session = FakeRdpSession();
+    await pumpScreen(tester, session);
+
+    await tester.tap(find.text('Conectar'));
+    await tester.pumpAndSettle();
+    expect(session.connectCount, 1);
+
+    // Simulate a late disconnect event (e.g. from tearing down a prior engine)
+    // followed immediately by a connected event from a new connection.
+    session.emit(const RdpSessionEvent(5, RdpSessionState.disconnected));
+    await tester.pump();
+    session.emit(const RdpSessionEvent(5, RdpSessionState.connected));
+    await tester.pump();
+
+    await tester.pump(const Duration(seconds: 2));
+    await tester.pumpAndSettle();
+
+    expect(session.connectCount, 1);
   });
 }

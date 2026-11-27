@@ -91,6 +91,7 @@ class _RdpSessionScreenState extends State<RdpSessionScreen> {
   String _password = '';
 
   bool _manualDisconnect = false;
+  bool _fullscreen = false;
   int _reconnectAttempts = 0;
   Timer? _retryTimer;
 
@@ -109,6 +110,9 @@ class _RdpSessionScreenState extends State<RdpSessionScreen> {
 
   @override
   void dispose() {
+    if (_fullscreen) {
+      unawaited(SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge));
+    }
     _retryTimer?.cancel();
     _resizeTimer?.cancel();
     _clipboardTimer?.cancel();
@@ -160,6 +164,9 @@ class _RdpSessionScreenState extends State<RdpSessionScreen> {
     }
     if (event.state != RdpSessionState.connected) {
       _stopClipboardSync();
+      if (_fullscreen) {
+        _setFullscreen(false);
+      }
     }
   }
 
@@ -454,6 +461,9 @@ class _RdpSessionScreenState extends State<RdpSessionScreen> {
     _manualDisconnect = true;
     _stopClipboardSync();
     _retryTimer?.cancel();
+    if (_fullscreen) {
+      _setFullscreen(false);
+    }
     final handle = _handle;
     if (handle != null) {
       await _session.disconnect(sessionId: handle.sessionId);
@@ -522,6 +532,16 @@ class _RdpSessionScreenState extends State<RdpSessionScreen> {
     });
   }
 
+  void _setFullscreen(bool enabled) {
+    if (_fullscreen == enabled) return;
+    setState(() => _fullscreen = enabled);
+    unawaited(
+      SystemChrome.setEnabledSystemUIMode(
+        enabled ? SystemUiMode.immersiveSticky : SystemUiMode.edgeToEdge,
+      ),
+    );
+  }
+
   String _statusText(AppLocalizations l10n) {
     return switch (_state) {
       RdpSessionState.idle => l10n.rdpSessionDisconnected,
@@ -533,55 +553,95 @@ class _RdpSessionScreenState extends State<RdpSessionScreen> {
     };
   }
 
+  List<Widget> _buildSessionActions(
+    AppLocalizations l10n, {
+    required bool fullscreen,
+  }) {
+    return [
+      IconButton(
+        tooltip: 'Ctrl+Alt+Del',
+        onPressed: _sendCtrlAltDel,
+        icon: const Icon(Icons.keyboard_alt_outlined),
+      ),
+      IconButton(
+        tooltip: fullscreen
+            ? l10n.rdpSessionExitFullscreen
+            : l10n.rdpSessionFullscreen,
+        onPressed: () => _setFullscreen(!fullscreen),
+        icon: Icon(fullscreen ? Icons.fullscreen_exit : Icons.fullscreen),
+      ),
+      IconButton(
+        tooltip: l10n.rdpSessionReconnect,
+        onPressed: _busy ? null : _connect,
+        icon: const Icon(Icons.refresh),
+      ),
+      IconButton(
+        tooltip: l10n.rdpSessionDisconnect,
+        onPressed: _disconnect,
+        icon: const Icon(Icons.link_off),
+      ),
+    ];
+  }
+
   @override
   Widget build(BuildContext context) {
     final l10n = AppLocalizations.of(context)!;
     final handle = _handle;
     final connected = _state == RdpSessionState.connected && handle != null;
+    final showFullscreen = connected && _fullscreen;
 
     return Scaffold(
-      appBar: AppBar(
-        title: Text(l10n.rdpSessionTitle),
-        actions: [
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 12),
-            child: Chip(
-              avatar: Icon(
-                connected ? Icons.circle : Icons.circle_outlined,
-                size: 12,
-                color: connected ? Colors.green : Colors.grey,
-              ),
-              label: Text(_statusText(l10n)),
+      appBar: showFullscreen
+          ? null
+          : AppBar(
+              title: Text(l10n.rdpSessionTitle),
+              actions: [
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 12),
+                  child: Chip(
+                    avatar: Icon(
+                      connected ? Icons.circle : Icons.circle_outlined,
+                      size: 12,
+                      color: connected ? Colors.green : Colors.grey,
+                    ),
+                    label: Text(_statusText(l10n)),
+                  ),
+                ),
+                if (connected) ..._buildSessionActions(l10n, fullscreen: false),
+                const SizedBox(width: 8),
+              ],
             ),
-          ),
-          if (connected) ...[
-            IconButton(
-              tooltip: 'Ctrl+Alt+Del',
-              onPressed: _sendCtrlAltDel,
-              icon: const Icon(Icons.keyboard_alt_outlined),
-            ),
-            IconButton(
-              tooltip: l10n.rdpSessionReconnect,
-              onPressed: _busy ? null : _connect,
-              icon: const Icon(Icons.refresh),
-            ),
-            IconButton(
-              tooltip: l10n.rdpSessionDisconnect,
-              onPressed: _disconnect,
-              icon: const Icon(Icons.link_off),
-            ),
-          ],
-          const SizedBox(width: 8),
-        ],
-      ),
       body: connected
-          ? _RemoteDesktop(
-              session: _session,
-              sessionId: handle.sessionId,
-              textureId: handle.textureId,
-              desktopWidth: _desktopWidth,
-              desktopHeight: _desktopHeight,
-              onViewportSize: _onViewportChanged,
+          ? Stack(
+              fit: StackFit.expand,
+              children: [
+                _RemoteDesktop(
+                  session: _session,
+                  sessionId: handle.sessionId,
+                  textureId: handle.textureId,
+                  desktopWidth: _desktopWidth,
+                  desktopHeight: _desktopHeight,
+                  onViewportSize: _onViewportChanged,
+                ),
+                if (showFullscreen)
+                  Positioned(
+                    top: 8,
+                    right: 12,
+                    child: Material(
+                      key: const ValueKey('rdp-fullscreen-bar'),
+                      color: Colors.black.withValues(alpha: 0.72),
+                      borderRadius: BorderRadius.circular(24),
+                      child: IconTheme(
+                        data: const IconThemeData(color: Colors.white),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children:
+                              _buildSessionActions(l10n, fullscreen: true),
+                        ),
+                      ),
+                    ),
+                  ),
+              ],
             )
           : _buildConnectPanel(l10n),
     );

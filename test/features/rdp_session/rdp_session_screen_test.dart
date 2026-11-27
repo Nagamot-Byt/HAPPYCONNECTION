@@ -596,4 +596,26 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.byType(Texture), findsOneWidget);
   });
+
+  testWidgets('toggles fullscreen mode with floating toolbar while connected',
+      (tester) async {
+    final session = FakeRdpSession();
+    await pumpScreen(tester, session);
+
+    await tester.tap(find.text('Conectar'));
+    await tester.pumpAndSettle();
+    expect(find.byType(AppBar), findsOneWidget);
+
+    await tester.tap(find.byTooltip('Pantalla completa'));
+    await tester.pumpAndSettle();
+
+    expect(find.byType(AppBar), findsNothing);
+    expect(find.byKey(const ValueKey('rdp-fullscreen-bar')), findsOneWidget);
+
+    await tester.tap(find.byTooltip('Salir de pantalla completa'));
+    await tester.pumpAndSettle();
+
+    expect(find.byType(AppBar), findsOneWidget);
+    expect(find.byKey(const ValueKey('rdp-fullscreen-bar')), findsNothing);
+  });
 }

@@ -441,6 +441,18 @@ DWORD EngineVerifyCertificateEx(freerdp* instance, const char* host, UINT16 port
   return 0;
 }
 
+DWORD EngineVerifyChangedCertificateEx(
+    freerdp* instance, const char* host, UINT16 port, const char* common_name,
+    const char* subject, const char* issuer, const char* new_fingerprint,
+    const char* old_subject, const char* old_issuer,
+    const char* old_fingerprint, DWORD flags) {
+  (void)old_subject;
+  (void)old_issuer;
+  (void)old_fingerprint;
+  return EngineVerifyCertificateEx(instance, host, port, common_name, subject,
+                                   issuer, new_fingerprint, flags);
+}
+
 void RunEngineInternal(RdpEngineImpl* impl);
 
 void RunEngine(const std::shared_ptr<RdpEngineImpl>& impl) {
@@ -461,6 +473,7 @@ void RunEngineInternal(RdpEngineImpl* impl) {
   instance->PostConnect = EnginePostConnect;
   instance->PostDisconnect = EnginePostDisconnect;
   instance->VerifyCertificateEx = EngineVerifyCertificateEx;
+  instance->VerifyChangedCertificateEx = EngineVerifyChangedCertificateEx;
   t_certificate = {};
 
   if (!freerdp_context_new(instance)) {

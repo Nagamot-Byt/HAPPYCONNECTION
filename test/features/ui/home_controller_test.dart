@@ -153,6 +153,8 @@ void main() {
     when(() => mockSettingsStorage.rdpDomain).thenReturn('');
     when(() => mockSettingsStorage.rdpProfile).thenReturn('adaptive');
     when(() => mockSettingsStorage.preferMostStableServer).thenReturn(false);
+    when(() => mockSettingsStorage.preferEmbeddedRdp).thenReturn(true);
+    when(() => mockSettingsStorage.preferEmbeddedRdp = any()).thenReturn(true);
     when(() => mockSettingsStorage.wifiSsid).thenReturn('');
 
     controller = HomeController(

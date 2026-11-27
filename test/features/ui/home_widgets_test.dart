@@ -89,6 +89,8 @@ void main() {
     when(() => mockSettingsStorage.rdpDomain).thenReturn('');
     when(() => mockSettingsStorage.rdpProfile).thenReturn('adaptive');
     when(() => mockSettingsStorage.preferMostStableServer).thenReturn(false);
+    when(() => mockSettingsStorage.preferEmbeddedRdp).thenReturn(true);
+    when(() => mockSettingsStorage.preferEmbeddedRdp = any()).thenReturn(true);
     when(() => mockSettingsStorage.wifiSsid).thenReturn('');
     when(() => mockSettingsStorage.selectedServerPresetId).thenReturn('manual');
   }
@@ -694,7 +696,7 @@ void main() {
         expect(find.text('Perfil RDP'), findsOneWidget);
         expect(find.text('Adaptativo'), findsOneWidget);
 
-        await tester.tap(find.text('Perfil RDP'));
+        await tester.tap(find.text('Adaptativo'));
         await tester.pumpAndSettle();
 
         expect(find.text('Máxima estabilidad'), findsOneWidget);
@@ -759,6 +761,7 @@ void main() {
         await tester.pump();
 
         expect(embeddedController.preferEmbeddedRdp, isFalse);
+        verify(() => mockSettingsStorage.preferEmbeddedRdp = false).called(1);
       } finally {
         debugDefaultTargetPlatformOverride = null;
       }

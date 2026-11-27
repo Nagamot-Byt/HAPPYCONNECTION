@@ -105,6 +105,7 @@ class HomeController extends ChangeNotifier {
   set preferEmbeddedRdp(bool value) {
     if (_preferEmbeddedRdp == value) return;
     _preferEmbeddedRdp = value;
+    settings?.preferEmbeddedRdp = value;
     _notify();
   }
 
@@ -403,6 +404,7 @@ class HomeController extends ChangeNotifier {
     rdpDomainCtrl.text = s.rdpDomain;
     rdpProfile = s.rdpProfile;
     _preferMostStableServer = s.preferMostStableServer;
+    _preferEmbeddedRdp = s.preferEmbeddedRdp;
     selectedWifiSsid = s.wifiSsid.isEmpty ? null : s.wifiSsid;
     manualWifiCtrl.text = s.wifiSsid;
     _presetSelector.selectedPresetId = s.selectedServerPresetId;
@@ -427,6 +429,7 @@ class HomeController extends ChangeNotifier {
     s.rdpDomain = rdpDomainCtrl.text;
     s.rdpProfile = rdpProfile;
     s.preferMostStableServer = preferMostStableServer;
+    s.preferEmbeddedRdp = preferEmbeddedRdp;
 
     s.wifiSsid = resolvedWifiSsid();
     s.selectedServerPresetId = selectedServerPresetId;
@@ -1293,6 +1296,7 @@ class HomeController extends ChangeNotifier {
       rdpDomainCtrl.text = s.rdpDomain;
       rdpProfile = s.rdpProfile;
       _preferMostStableServer = s.preferMostStableServer;
+      _preferEmbeddedRdp = s.preferEmbeddedRdp;
       selectedWifiSsid = s.wifiSsid.isEmpty ? null : s.wifiSsid;
       manualWifiCtrl.text = s.wifiSsid;
       _presetSelector.selectedPresetId = s.selectedServerPresetId;

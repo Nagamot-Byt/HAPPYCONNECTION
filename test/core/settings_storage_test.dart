@@ -67,10 +67,12 @@ void main() {
     expect(settings.rdpPort, 3389);
     expect(settings.rdpProfile, 'adaptive');
     expect(settings.preferMostStableServer, isTrue);
+    expect(settings.preferEmbeddedRdp, isTrue);
     expect(settings.themeMode, ThemeMode.system);
 
     settings.gateway = '192.168.1.1';
     settings.preferMostStableServer = false;
+    settings.preferEmbeddedRdp = false;
     settings.themeMode = ThemeMode.dark;
     settings.rdpUsername = 'medico1';
     settings.rdpDomain = 'HUV';
@@ -78,6 +80,7 @@ void main() {
 
     expect(settings.gateway, '192.168.1.1');
     expect(settings.preferMostStableServer, isFalse);
+    expect(settings.preferEmbeddedRdp, isFalse);
     expect(settings.themeMode, ThemeMode.dark);
     expect(settings.rdpUsername, 'medico1');
     expect(settings.rdpDomain, 'HUV');
@@ -100,6 +103,7 @@ void main() {
     await settings.clear();
     expect(settings.gateway, '');
     expect(settings.preferMostStableServer, isTrue);
+    expect(settings.preferEmbeddedRdp, isTrue);
     expect(settings.rdpUsername, '');
     expect(settings.rdpDomain, '');
   });

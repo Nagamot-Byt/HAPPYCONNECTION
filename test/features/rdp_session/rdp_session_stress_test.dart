@@ -453,6 +453,8 @@ void main() {
         when(() => settings.rdpDomain).thenReturn('');
         when(() => settings.rdpProfile).thenReturn('adaptive');
         when(() => settings.preferMostStableServer).thenReturn(false);
+        when(() => settings.preferEmbeddedRdp).thenReturn(true);
+        when(() => settings.preferEmbeddedRdp = any()).thenReturn(true);
         when(() => settings.wifiSsid).thenReturn('HOSPITAL');
         when(() => settings.selectedServerPresetId).thenReturn('manual');
         when(() => settings.pendingSplitTunnelCleanup).thenReturn(null);

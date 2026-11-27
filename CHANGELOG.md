@@ -2,6 +2,48 @@
 
 Todas las versiones relevantes de MedLink Connect.
 
+## [Sin publicar] - 2026-11-27
+
+### Añadido
+
+- Backend de audio `rdpsnd` (`sys:medlink`) para sesiones RDP embebidas en Linux
+  mediante carga dinámica de `libasound.so.2` (`rdp_audio.cc`), manteniendo
+  encadenado el proveedor de canales estáticos entre reconexiones.
+- Modo pantalla completa en `RdpSessionScreen` con barra flotante
+  (`ExcludeFocus` y retención de foco en el escritorio remoto), botones de
+  `Ctrl+Alt+Del` y reconexión manual en barra, y selector persistente para
+  alternar entre cliente RDP integrado y externo (`preferEmbeddedRdp`).
+- Callback `VerifyChangedCertificateEx` en `rdp_engine.cc` para gestionar
+  rotación de certificados y huellas previas mediante flujo TOFU.
+- Suites de pruebas de presión y E2E:
+  - `linux/runner/rdp_engine_stress_test.cc`: registro concurrente de audio,
+    ciclos rápidos de reconexión/reset TCP, aborto en socket tarpit bajo carga
+    de portapapeles/entrada y 6 motores paralelos.
+  - `linux/runner/rdp_engine_e2e_test.cc`: negociación real X.224 + TLS
+    (`libssl.so.3` + certificados X.509 con `openssl`) validando certificado
+    desconocido, aceptación TOFU, rotación y `ignore_certificate`, además de la
+    cadena `rdpsnd`/`cliprdr` (ejecutados en `ctest` y `verify_freerdp_build.sh --stress`).
+  - `test/features/rdp_session/rdp_session_stress_test.dart`: ráfagas de
+    entrada, debounce de redimensionamiento, desmontaje durante creación
+    asíncrona, deduplicación de portapapeles, multiplexado multisesión y
+    alternancia embebido/externo (`317` pruebas Flutter).
+  - `integration_test/app_integration_test.dart` ampliado con ciclo de vida de
+    `DefaultRdpSession` y `RdpSessionScreen` sobre `com.medlinkconnect/rdp_session`.
+- Informe técnico para auditoría externa en `reporte.txt`.
+
+### Corregido
+
+- Condición de carrera en `clipboard_event` protegida con `clipboard_mutex` y
+  guarda `Session::destroyed` en `rdp_session_plugin.cc` para evitar notificar
+  frames tras destruir una sesión.
+- Reenvío de movimiento sin clic (`onPointerHover`), liberación segura de teclas
+  cuando el modificador se suelta primero (`_pressedScancodes`), cancelación de
+  `_retryTimer` al reconectar y bloqueo de UI durante el handshake `connecting`.
+- Endurecimiento nativo multiplataforma: descarga asíncrona de llamadas en
+  Windows/Linux, timeouts con `CancelIoEx`/`timeout -k 3`, limpieza de secretos
+  Wi-Fi en memoria (`SecureZeroMemory` / borrado volátil PSK), `ioScope` en
+  Android, `NWPathMonitor` en iOS y acotamiento de `runShellSync` en macOS.
+
 ## [Sin publicar] - 2026-11-09
 
 ### Añadido

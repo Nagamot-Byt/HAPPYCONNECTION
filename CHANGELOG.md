@@ -29,7 +29,6 @@ Todas las versiones relevantes de MedLink Connect.
     alternancia embebido/externo (`317` pruebas Flutter).
   - `integration_test/app_integration_test.dart` ampliado con ciclo de vida de
     `DefaultRdpSession` y `RdpSessionScreen` sobre `com.medlinkconnect/rdp_session`.
-- Informe técnico para auditoría externa en `reporte.txt`.
 
 ### Corregido
 

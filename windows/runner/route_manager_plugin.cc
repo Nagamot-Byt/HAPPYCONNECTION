@@ -257,15 +257,6 @@ static bool HasTrackedForDestination(const std::wstring& dest_cidr) {
   return false;
 }
 
-static bool InterfaceIsConnected(NET_LUID luid) {
-  MIB_IPINTERFACE_ROW interface_row;
-  InitializeIpInterfaceEntry(&interface_row);
-  interface_row.InterfaceLuid = luid;
-  interface_row.Family = AF_INET;
-  if (GetIpInterfaceEntry(&interface_row) != NO_ERROR) return false;
-  return interface_row.Connected && !interface_row.DisableDefaultRoutes;
-}
-
 static DWORD AddRouteNative(const std::wstring& dest_cidr,
                             const std::wstring& gw,
                             const std::wstring& iface_alias) {

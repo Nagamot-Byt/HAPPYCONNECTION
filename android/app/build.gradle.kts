@@ -32,7 +32,7 @@ android {
 
     defaultConfig {
         applicationId = "com.medlinkconnect.medlink_connect"
-        minSdk = flutter.minSdkVersion
+        minSdk = maxOf(flutter.minSdkVersion, 23)
         targetSdk = 36
         versionCode = flutter.versionCode
         versionName = flutter.versionName

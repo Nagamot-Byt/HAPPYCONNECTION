@@ -276,7 +276,6 @@ static std::wstring PercentEncode(const std::wstring& input) {
   static const wchar_t kHex[] = L"0123456789ABCDEF";
   std::wstring out;
   out.reserve(input.size());
-  std::wstring u8_as_ws;
   for (wchar_t c : input) {
     if ((c >= L'A' && c <= L'Z') || (c >= L'a' && c <= L'z') ||
         (c >= L'0' && c <= L'9') || c == L'-' || c == L'_' ||

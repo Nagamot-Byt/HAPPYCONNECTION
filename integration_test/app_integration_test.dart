@@ -140,16 +140,16 @@ void main() {
     await tester.pumpAndSettle(const Duration(seconds: 2));
 
     expect(find.byType(TextField), findsOneWidget);
-    final connectFinder = find.byType(FilledButton);
+    final connectFinder = find.bySubtype<FilledButton>();
     expect(connectFinder, findsOneWidget);
     await tester.tap(connectFinder);
 
     final deadline = DateTime.now().add(const Duration(seconds: 10));
-    while (find.byType(OutlinedButton).evaluate().isEmpty &&
+    while (find.bySubtype<OutlinedButton>().evaluate().isEmpty &&
         DateTime.now().isBefore(deadline)) {
       await tester.pump(const Duration(milliseconds: 100));
     }
-    expect(find.byType(OutlinedButton), findsOneWidget);
+    expect(find.bySubtype<OutlinedButton>(), findsOneWidget);
   });
 
   testWidgets(

@@ -194,7 +194,8 @@ void main() {
       for (var i = 0; i < 200; i++) {
         final dx = 1.0 + (i % 20) * ((size.width - 2.0) / 19.0);
         final dy = 1.0 + (i % 10) * ((size.height - 2.0) / 9.0);
-        await tester.sendEventToBinding(pointer.hover(topLeft + Offset(dx, dy)));
+        await tester
+            .sendEventToBinding(pointer.hover(topLeft + Offset(dx, dy)));
       }
       await tester
           .sendEventToBinding(pointer.hover(topLeft + const Offset(0.5, 0.5)));
@@ -254,7 +255,8 @@ void main() {
       final session = _StressRdpSession();
       final dpr = tester.view.devicePixelRatio;
       addTearDown(tester.view.resetPhysicalSize);
-      await pumpSessionScreen(tester, session, surfaceSize: const Size(800, 600));
+      await pumpSessionScreen(tester, session,
+          surfaceSize: const Size(800, 600));
 
       await tester.tap(find.text('Conectar'));
       await tester.pumpAndSettle();
@@ -285,7 +287,8 @@ void main() {
 
       // Unmount while createSession is still awaiting native response.
       await tester.pumpWidget(const SizedBox.shrink());
-      pendingCreate.complete(const RdpSessionHandle(sessionId: 42, textureId: 7));
+      pendingCreate
+          .complete(const RdpSessionHandle(sessionId: 42, textureId: 7));
       await tester.pumpAndSettle();
 
       expect(session.destroyedSessionId, 42);

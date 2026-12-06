@@ -23,6 +23,9 @@ jobs:
       - name: Flutter dependencies
         run: flutter pub get
 
+      - name: Format check
+        run: dart format --output=none --set-exit-if-changed lib test integration_test
+
       - name: Analyze
         run: flutter analyze lib test integration_test
 

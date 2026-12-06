@@ -82,8 +82,8 @@ class DefaultRdpSession implements RdpSession {
   /// events, so several sessions can run at the same time without the newest
   /// one cancelling the subscription of the previous ones.
   final Map<int, StreamSubscription<RdpSessionEvent>> _subscriptions = {};
-  final Map<int, StreamSubscription<RdpClipboardEvent>> _clipboardSubscriptions =
-      {};
+  final Map<int, StreamSubscription<RdpClipboardEvent>>
+      _clipboardSubscriptions = {};
 
   /// Native sessions created through this instance and not destroyed yet.
   final Set<int> _ownedSessionIds = {};

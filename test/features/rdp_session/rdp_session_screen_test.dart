@@ -233,7 +233,8 @@ void main() {
       SystemChannels.platform,
       (call) async {
         if (call.method == 'Clipboard.setData') {
-          written = (call.arguments as Map<dynamic, dynamic>)['text'] as String?;
+          written =
+              (call.arguments as Map<dynamic, dynamic>)['text'] as String?;
         }
         return null;
       },

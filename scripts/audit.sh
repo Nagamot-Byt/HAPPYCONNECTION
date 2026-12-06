@@ -34,8 +34,11 @@ flutter --version | sed -n '1p'
 log "Dependencias"
 flutter pub get
 
-log "Análisis estático (lib + test)"
-flutter analyze lib test
+log "Formato Dart (lib + test + integration_test)"
+dart format --output=none --set-exit-if-changed lib test integration_test
+
+log "Análisis estático (lib + test + integration_test)"
+flutter analyze lib test integration_test
 
 log "Pruebas automatizadas"
 flutter test

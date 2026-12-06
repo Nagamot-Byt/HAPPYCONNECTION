@@ -19,7 +19,9 @@ echo.
 echo [2/3] Descargando dependencias y analizando...
 call flutter pub get
 if errorlevel 1 goto :fail
-call flutter analyze lib test
+call dart format --output=none --set-exit-if-changed lib test integration_test
+if errorlevel 1 goto :fail
+call flutter analyze lib test integration_test
 if errorlevel 1 goto :fail
 
 echo.

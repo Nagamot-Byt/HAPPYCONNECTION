@@ -1,7 +1,11 @@
+#ifndef MyAppVersion
+  #define MyAppVersion "0.1.0"
+#endif
+
 [Setup]
 AppId={{C67D3A1B-3401-4A5A-981F-A1B2C3D4E5F6}
 AppName=MedLink Connect
-AppVersion=0.1.0
+AppVersion={#MyAppVersion}
 AppPublisher=MedLink Health Technology
 DefaultDirName={autopf}\MedLink Connect
 DefaultGroupName=MedLink Connect

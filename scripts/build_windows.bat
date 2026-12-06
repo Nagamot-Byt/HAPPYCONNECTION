@@ -63,8 +63,13 @@ if exist "%ProgramFiles(x86)%\Inno Setup 6\ISCC.exe" set "ISCC=%ProgramFiles(x86
 if not defined ISCC if exist "%ProgramFiles%\Inno Setup 6\ISCC.exe" set "ISCC=%ProgramFiles%\Inno Setup 6\ISCC.exe"
 if not defined ISCC for %%I in (iscc.exe) do if not "%%~$PATH:I"=="" set "ISCC=%%~$PATH:I"
 
+set "APP_VERSION=0.1.0"
+for /f "usebackq delims=" %%V in (`powershell -NoProfile -Command "$m = Select-String -LiteralPath (Join-Path $env:ROOT 'pubspec.yaml') -Pattern '^version:\s*([^\s+]+)'; if ($m) { $m.Matches[0].Groups[1].Value }"`) do (
+  if not "%%V"=="" set "APP_VERSION=%%V"
+)
+
 if defined ISCC (
-  "%ISCC%" "%ROOT%\windows\installer\inno_setup.iss"
+  "%ISCC%" "/DMyAppVersion=%APP_VERSION%" "%ROOT%\windows\installer\inno_setup.iss"
   if exist "%ROOT%\build\windows\installer\MedLinkConnect-Setup.exe" (
     copy /Y "%ROOT%\build\windows\installer\MedLinkConnect-Setup.exe" "%DIST%\MedLinkConnect-Setup.exe" >nul
     echo Instalador creado: dist\Windows\MedLinkConnect-Setup.exe

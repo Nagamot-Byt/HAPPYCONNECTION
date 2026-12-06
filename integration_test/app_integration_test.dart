@@ -100,7 +100,8 @@ void main() {
 
       expect(
         events.map((e) => e.state),
-        containsAllInOrder([RdpSessionState.connecting, RdpSessionState.failed]),
+        containsAllInOrder(
+            [RdpSessionState.connecting, RdpSessionState.failed]),
       );
 
       await session.sendMouse(

@@ -586,9 +586,8 @@ class _RdpSessionScreenState extends State<RdpSessionScreen> {
       ),
       IconButton(
         tooltip: l10n.rdpSessionReconnect,
-        onPressed: _busy || _state == RdpSessionState.connecting
-            ? null
-            : _connect,
+        onPressed:
+            _busy || _state == RdpSessionState.connecting ? null : _connect,
         icon: const Icon(Icons.refresh),
       ),
       IconButton(

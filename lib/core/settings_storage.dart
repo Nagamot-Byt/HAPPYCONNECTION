@@ -108,7 +108,8 @@ class SettingsStorage {
       prefs.setBool('preferMostStableServer', value);
 
   bool get preferEmbeddedRdp => prefs.getBool('preferEmbeddedRdp') ?? true;
-  set preferEmbeddedRdp(bool value) => prefs.setBool('preferEmbeddedRdp', value);
+  set preferEmbeddedRdp(bool value) =>
+      prefs.setBool('preferEmbeddedRdp', value);
 
   PendingSplitTunnelCleanup? get pendingSplitTunnelCleanup {
     final rawSubnets = prefs.getString('pendingSplitTunnelSubnets') ?? '';

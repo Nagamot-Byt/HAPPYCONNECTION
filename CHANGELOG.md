@@ -2,7 +2,7 @@
 
 Todas las versiones relevantes de MedLink Connect.
 
-## [Sin publicar] - 2026-11-27
+## [0.2.0] - 2026-12-06
 
 ### Añadido
 

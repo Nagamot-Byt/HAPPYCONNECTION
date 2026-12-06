@@ -47,12 +47,38 @@ elige “Más información” > “Ejecutar de todas formas”. El instalador es
 
 La aplicación soporta Intel (x86_64) y Apple Silicon (arm64), requiere macOS
 10.14 o posterior y no está notarizada por Apple. En la primera apertura,
-usa clic derecho > “Abrir” si Gatekeeper muestra una advertencia.
+en macOS 15 (Sequoia) o posterior ve a Ajustes del Sistema > Privacidad y
+seguridad y pulsa “Abrir de todos modos” (en versiones anteriores también
+funciona clic derecho > “Abrir”). Requiere tener instalado Windows App /
+Microsoft Remote Desktop para el cliente RDP externo.
+
+## Android — `dist/Android/`
+
+| Archivo | Uso |
+| --- | --- |
+| `MedLinkConnect_<version>.apk` | Instalación directa (`adb install -r ...`). |
+| `MedLinkConnect_<version>.aab` | Paquete para Google Play Store. |
+
+Requiere Android 6.0 (API 23) o superior y un cliente RDP externo compatible
+con `rdp://` (por ejemplo, Windows App / Microsoft Remote Desktop). Sin
+`android/key.properties`, el APK/AAB se firma con la clave de debug (solo para
+pruebas; configura tu keystore para distribución real).
+
+## iOS — `dist/iOS/`
+
+| Archivo | Uso |
+| --- | --- |
+| `MedLinkConnect_<version>.ipa` | Paquete firmado para dispositivo real (`./scripts/build_ios.sh --ipa`). |
+| `MedLinkConnect_<version>_unsigned.app.zip` | Compilación sin firma para dispositivo o pruebas con re-firma. |
+| `MedLinkConnect_<version>_simulator.app.zip` | Compilación para Simulador iOS (`./scripts/build_ios.sh --simulator`). |
+
+Requiere iOS 12.0 o posterior, compilación en macOS con Xcode y un cliente RDP
+externo compatible con `rdp://` / `msrdc://` en el dispositivo.
 
 ## Integridad
 
-`SHA256SUMS.txt` contiene los hashes de los instaladores principales. Verifica
-con:
+En los releases publicados en GitHub, `SHA256SUMS.txt` contiene los hashes de
+todos los artefactos generados en CI. Verifica con:
 
 ```bash
 sha256sum -c SHA256SUMS.txt
@@ -66,6 +92,12 @@ En macOS: `shasum -a 256 -c SHA256SUMS.txt`.
 - Windows: `scripts\build_windows.bat` en Windows con Flutter, Visual Studio C++
   e Inno Setup 6.
 - macOS: `./scripts/build_macos.sh` en macOS con Flutter y CocoaPods.
+- Android: `./scripts/build_android.sh` (o `scripts\build_android.bat` en Windows).
+- iOS: `./scripts/build_ios.sh` en macOS con Flutter y Xcode.
 
-El workflow `.github/workflows/build-desktop.yml` compila Linux y Windows en CI.
-El workflow `.github/workflows/build-apple.yml` compila macOS en un runner Apple.
+El workflow `.github/workflows/build-desktop.yml` compila Linux, Windows y macOS
+DMG en CI (y publica los releases con `SHA256SUMS.txt` en tags `v*`).
+El workflow `.github/workflows/flutter_ci.yml` valida pruebas, análisis y compila
+Linux + APK Android.
+El workflow `.github/workflows/build-apple.yml` permite compilar macOS y validar
+el Simulador iOS de forma manual (`workflow_dispatch`).

@@ -9,6 +9,7 @@ import 'package:medlink_connect/features/ui/widgets/server_selection_panel.dart'
 import 'package:medlink_connect/features/ui/widgets/guidance_panel.dart';
 import 'package:medlink_connect/features/ui/widgets/connection_action_buttons.dart';
 import 'package:medlink_connect/features/ui/widgets/connection_step_indicator.dart';
+import 'package:medlink_connect/features/ui/widgets/glass_container.dart';
 import 'package:medlink_connect/core/network_diagnostics.dart';
 import 'package:medlink_connect/core/route_manager.dart';
 import 'package:medlink_connect/core/rdp_launcher.dart';
@@ -139,9 +140,12 @@ class _HomeScreenContentState extends State<_HomeScreenContent> {
       child: Scaffold(
         backgroundColor: Colors.transparent,
         appBar: AppBar(
-          title: Text(l10n.appTitle),
+          title: Text(
+            l10n.appTitle,
+            overflow: TextOverflow.ellipsis,
+          ),
           actions: [
-            const _ThemeModeMenu(),
+            if (getIt.isRegistered<ThemeController>()) const _ThemeModeMenu(),
             IconButton(
               tooltip: l10n.resetSettingsTitle,
               onPressed: controller.busy || controller.settings == null
@@ -168,7 +172,9 @@ class _HomeScreenContentState extends State<_HomeScreenContent> {
                       );
                       if (confirmed == true) {
                         await controller.resetSettings();
-                        getIt<ThemeController>().setMode(ThemeMode.system);
+                        if (getIt.isRegistered<ThemeController>()) {
+                          getIt<ThemeController>().setMode(ThemeMode.system);
+                        }
                       }
                     },
               icon: const Icon(Icons.restore_outlined),
@@ -199,83 +205,76 @@ class _HomeScreenContentState extends State<_HomeScreenContent> {
             child: ListView(
               padding: const EdgeInsets.all(16.0),
               children: [
-                Card(
-                  elevation: 4,
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(16),
-                  ),
-                  child: Padding(
-                    padding: const EdgeInsets.all(20.0),
-                    child: Column(
-                      children: [
-                        Row(
-                          children: [
-                            AnimatedSwitcher(
-                              duration: const Duration(milliseconds: 300),
-                              transitionBuilder:
-                                  (Widget child, Animation<double> animation) {
-                                return ScaleTransition(
-                                    scale: animation, child: child);
-                              },
-                              child: Icon(
-                                controller.step == ConnectionStep.done
-                                    ? Icons.check_circle
-                                    : controller.step == ConnectionStep.error
-                                        ? Icons.error
-                                        : Icons.circle_outlined,
-                                key: ValueKey(controller.step),
-                                size: 36,
-                                color: stepColor,
-                              ),
+                GlassContainer(
+                  padding: const EdgeInsets.all(20.0),
+                  child: Column(
+                    children: [
+                      Row(
+                        children: [
+                          AnimatedSwitcher(
+                            duration: const Duration(milliseconds: 300),
+                            transitionBuilder:
+                                (Widget child, Animation<double> animation) {
+                              return ScaleTransition(
+                                  scale: animation, child: child);
+                            },
+                            child: Icon(
+                              controller.step == ConnectionStep.done
+                                  ? Icons.check_circle
+                                  : controller.step == ConnectionStep.error
+                                      ? Icons.error
+                                      : Icons.circle_outlined,
+                              key: ValueKey(controller.step),
+                              size: 36,
+                              color: stepColor,
                             ),
-                            const SizedBox(width: 12),
-                            Expanded(
-                              child: Semantics(
-                                container: true,
-                                liveRegion: true,
-                                label: controller.currentWifiSsid.isEmpty
-                                    ? l10n.semanticsConnectionStatus(stepText)
-                                    : '${l10n.semanticsConnectionStatus(stepText)}. '
-                                        '${l10n.currentWifi(controller.currentWifiSsid)}',
-                                child: ExcludeSemantics(
-                                  child: Column(
-                                    crossAxisAlignment:
-                                        CrossAxisAlignment.start,
-                                    children: [
-                                      AnimatedSwitcher(
-                                        duration:
-                                            const Duration(milliseconds: 300),
-                                        child: Text(
-                                          stepText,
-                                          key: ValueKey(stepText),
-                                          style: Theme.of(context)
-                                              .textTheme
-                                              .titleMedium
-                                              ?.copyWith(
-                                                fontWeight: FontWeight.w600,
-                                                color: stepColor,
-                                              ),
-                                        ),
+                          ),
+                          const SizedBox(width: 12),
+                          Expanded(
+                            child: Semantics(
+                              container: true,
+                              liveRegion: true,
+                              label: controller.currentWifiSsid.isEmpty
+                                  ? l10n.semanticsConnectionStatus(stepText)
+                                  : '${l10n.semanticsConnectionStatus(stepText)}. '
+                                      '${l10n.currentWifi(controller.currentWifiSsid)}',
+                              child: ExcludeSemantics(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    AnimatedSwitcher(
+                                      duration:
+                                          const Duration(milliseconds: 300),
+                                      child: Text(
+                                        stepText,
+                                        key: ValueKey(stepText),
+                                        style: Theme.of(context)
+                                            .textTheme
+                                            .titleMedium
+                                            ?.copyWith(
+                                              fontWeight: FontWeight.w600,
+                                              color: stepColor,
+                                            ),
                                       ),
-                                      if (controller.currentWifiSsid.isNotEmpty)
-                                        Text(
-                                          l10n.currentWifi(
-                                              controller.currentWifiSsid),
-                                          style: Theme.of(context)
-                                              .textTheme
-                                              .bodySmall,
-                                        ),
-                                    ],
-                                  ),
+                                    ),
+                                    if (controller.currentWifiSsid.isNotEmpty)
+                                      Text(
+                                        l10n.currentWifi(
+                                            controller.currentWifiSsid),
+                                        style: Theme.of(context)
+                                            .textTheme
+                                            .bodySmall,
+                                      ),
+                                  ],
                                 ),
                               ),
                             ),
-                          ],
-                        ),
-                        const SizedBox(height: 16),
-                        ConnectionStepIndicator(controller: controller),
-                      ],
-                    ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 16),
+                      ConnectionStepIndicator(controller: controller),
+                    ],
                   ),
                 ),
                 GuidancePanel(controller: controller),

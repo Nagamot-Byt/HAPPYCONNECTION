@@ -55,19 +55,12 @@ exit /b 0
 
 :make_shortcut
 rem %1 = target, %2 = working dir, %3 = shortcut name, %4 = optional folder
-set "TARGET=%~1"
-set "WORKDIR=%~2"
+set "ML_TARGET=%~1"
+set "ML_WORKDIR=%~2"
 set "NAME=%~3"
 set "FOLDER=%~4"
 if "%FOLDER%"=="" set "FOLDER=%USERPROFILE%\Desktop"
 if not exist "%FOLDER%" set "FOLDER=%PUBLIC%\Desktop"
-set "LINK=%FOLDER%\%NAME%.lnk"
-set "VBS=%TEMP%\MedLinkShortcut_%RANDOM%.vbs"
-> "%VBS%" echo Set oWS = WScript.CreateObject("WScript.Shell")
->> "%VBS%" echo Set oLink = oWS.CreateShortcut("%LINK%")
->> "%VBS%" echo oLink.TargetPath = "%TARGET%"
->> "%VBS%" echo oLink.WorkingDirectory = "%WORKDIR%"
->> "%VBS%" echo oLink.Save
-cscript //Nologo "%VBS%" >nul
-del "%VBS%" >nul 2>&1
+set "ML_LINK=%FOLDER%\%NAME%.lnk"
+powershell -NoProfile -ExecutionPolicy Bypass -Command "$s = (New-Object -ComObject WScript.Shell).CreateShortcut($env:ML_LINK); $s.TargetPath = $env:ML_TARGET; $s.WorkingDirectory = $env:ML_WORKDIR; $s.Save()" >nul
 exit /b 0

@@ -156,13 +156,14 @@ bool install_rdp_client() {
     install = {"env", "DEBIAN_FRONTEND=noninteractive", "apt-get", "install",
                "-y", "remmina", "remmina-plugin-rdp"};
   } else if (binary_in_path("dnf")) {
-    install = {"dnf", "install", "-y", "remmina"};
+    install = {"dnf", "install", "-y", "remmina", "remmina-plugins-rdp"};
   } else if (binary_in_path("yum")) {
     install = {"yum", "install", "-y", "remmina"};
   } else if (binary_in_path("zypper")) {
-    install = {"zypper", "--non-interactive", "install", "remmina"};
+    install = {"zypper", "--non-interactive", "install", "remmina",
+               "remmina-plugin-rdp"};
   } else if (binary_in_path("pacman")) {
-    install = {"pacman", "-S", "--noconfirm", "remmina"};
+    install = {"pacman", "-S", "--noconfirm", "--needed", "remmina", "freerdp"};
   } else {
     return false;
   }

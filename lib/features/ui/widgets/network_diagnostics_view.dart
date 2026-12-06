@@ -22,88 +22,85 @@ class _NetworkDiagnosticsViewState extends State<NetworkDiagnosticsView> {
     return Column(
       children: [
         GlassContainer(
-          child: Padding(
-            padding: const EdgeInsets.all(16.0),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  l10n.wifiSectionTitle,
-                  style: Theme.of(context)
-                      .textTheme
-                      .titleMedium
-                      ?.copyWith(fontWeight: FontWeight.bold),
-                ),
-                const SizedBox(height: 8),
-                Text(
-                  !controller.wifiSupported
-                      ? l10n.wifiNoNativeHelper
-                      : l10n.wifiSelectHint,
-                  style: Theme.of(context).textTheme.bodyMedium,
-                ),
-                const SizedBox(height: 12),
-                if (controller.wifiSupported) ...[
-                  _buildWifiSelector(context, controller),
-                  if (controller.wifiScanError != null &&
-                      controller.wifiNetworks.isEmpty)
-                    Padding(
-                      padding: const EdgeInsets.only(bottom: 12.0),
-                      child: Text(
-                        l10n.logScanWifiError(controller.wifiScanError!),
-                        style: TextStyle(
-                          color: Theme.of(context).colorScheme.error,
-                        ),
-                      ),
-                    ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                l10n.wifiSectionTitle,
+                style: Theme.of(context)
+                    .textTheme
+                    .titleMedium
+                    ?.copyWith(fontWeight: FontWeight.bold),
+              ),
+              const SizedBox(height: 8),
+              Text(
+                !controller.wifiSupported
+                    ? l10n.wifiNoNativeHelper
+                    : l10n.wifiSelectHint,
+                style: Theme.of(context).textTheme.bodyMedium,
+              ),
+              const SizedBox(height: 12),
+              if (controller.wifiSupported) ...[
+                _buildWifiSelector(context, controller),
+                if (controller.wifiScanError != null &&
+                    controller.wifiNetworks.isEmpty)
                   Padding(
                     padding: const EdgeInsets.only(bottom: 12.0),
-                    child: TextField(
-                      controller: controller.wifiPasswordCtrl,
-                      enabled: !controller.busy,
-                      obscureText: true,
-                      decoration: InputDecoration(
-                        labelText: l10n.wifiPassword,
-                        hintText: l10n.wifiPasswordHint,
-                        border: const OutlineInputBorder(),
-                        isDense: true,
+                    child: Text(
+                      l10n.logScanWifiError(controller.wifiScanError!),
+                      style: TextStyle(
+                        color: Theme.of(context).colorScheme.error,
                       ),
                     ),
                   ),
-                ] else
-                  Text(
-                    l10n.wifiNoHelperTip,
-                    style: Theme.of(context).textTheme.bodySmall,
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 12.0),
+                  child: TextField(
+                    controller: controller.wifiPasswordCtrl,
+                    enabled: !controller.busy,
+                    obscureText: true,
+                    decoration: InputDecoration(
+                      labelText: l10n.wifiPassword,
+                      hintText: l10n.wifiPasswordHint,
+                      isDense: true,
+                    ),
                   ),
-                Wrap(
-                  spacing: 12,
-                  runSpacing: 12,
-                  children: [
-                    OutlinedButton.icon(
-                      onPressed: controller.busy ||
-                              !controller.loaded ||
-                              !controller.wifiSupported
-                          ? null
-                          : () => controller.refreshWifiNetworks(),
-                      icon: const Icon(Icons.refresh),
-                      label: Text(l10n.refreshNetworks),
-                    ),
-                    FilledButton.tonalIcon(
-                      onPressed: controller.busy ||
-                              !controller.loaded ||
-                              !controller.wifiSupported
-                          ? null
-                          : () => controller.connectWifiOnly(),
-                      icon: const Icon(Icons.wifi),
-                      label: Text(l10n.connectWifi),
-                    ),
-                  ],
                 ),
-              ],
-            ),
+              ] else
+                Text(
+                  l10n.wifiNoHelperTip,
+                  style: Theme.of(context).textTheme.bodySmall,
+                ),
+              Wrap(
+                spacing: 12,
+                runSpacing: 12,
+                children: [
+                  OutlinedButton.icon(
+                    onPressed: controller.busy ||
+                            !controller.loaded ||
+                            !controller.wifiSupported
+                        ? null
+                        : () => controller.refreshWifiNetworks(),
+                    icon: const Icon(Icons.refresh),
+                    label: Text(l10n.refreshNetworks),
+                  ),
+                  FilledButton.tonalIcon(
+                    onPressed: controller.busy ||
+                            !controller.loaded ||
+                            !controller.wifiSupported
+                        ? null
+                        : () => controller.connectWifiOnly(),
+                    icon: const Icon(Icons.wifi),
+                    label: Text(l10n.connectWifi),
+                  ),
+                ],
+              ),
+            ],
           ),
         ),
         const SizedBox(height: 16),
         GlassContainer(
+          padding: EdgeInsets.zero,
           child: ExpansionTile(
             initiallyExpanded: _showAdvanced,
             onExpansionChanged: (value) =>
@@ -133,40 +130,43 @@ class _NetworkDiagnosticsViewState extends State<NetworkDiagnosticsView> {
                 ),
               ),
               const SizedBox(height: 12),
-              Row(
-                children: [
-                  Expanded(
-                    child: Padding(
-                      padding: const EdgeInsets.only(bottom: 12.0),
-                      child: TextField(
-                        controller: controller.gatewayCtrl,
-                        enabled: !controller.busy,
-                        decoration: InputDecoration(
-                          labelText: l10n.gateway,
-                          hintText: l10n.gatewayHint,
-                          border: const OutlineInputBorder(),
-                          isDense: true,
-                        ),
+              LayoutBuilder(
+                builder: (context, constraints) {
+                  final gatewayField = Padding(
+                    padding: const EdgeInsets.only(bottom: 12.0),
+                    child: TextField(
+                      controller: controller.gatewayCtrl,
+                      enabled: !controller.busy,
+                      decoration: InputDecoration(
+                        labelText: l10n.gateway,
+                        hintText: l10n.gatewayHint,
+                        isDense: true,
                       ),
                     ),
-                  ),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: Padding(
-                      padding: const EdgeInsets.only(bottom: 12.0),
-                      child: TextField(
-                        controller: controller.ifaceCtrl,
-                        enabled: !controller.busy,
-                        decoration: InputDecoration(
-                          labelText: l10n.networkInterface,
-                          hintText: l10n.interfaceHint,
-                          border: const OutlineInputBorder(),
-                          isDense: true,
-                        ),
+                  );
+                  final ifaceField = Padding(
+                    padding: const EdgeInsets.only(bottom: 12.0),
+                    child: TextField(
+                      controller: controller.ifaceCtrl,
+                      enabled: !controller.busy,
+                      decoration: InputDecoration(
+                        labelText: l10n.networkInterface,
+                        hintText: l10n.interfaceHint,
+                        isDense: true,
                       ),
                     ),
-                  ),
-                ],
+                  );
+                  if (constraints.maxWidth < 460) {
+                    return Column(children: [gatewayField, ifaceField]);
+                  }
+                  return Row(
+                    children: [
+                      Expanded(child: gatewayField),
+                      const SizedBox(width: 12),
+                      Expanded(child: ifaceField),
+                    ],
+                  );
+                },
               ),
             ],
           ),
@@ -228,7 +228,6 @@ class _NetworkDiagnosticsViewState extends State<NetworkDiagnosticsView> {
           dropdownColor: Theme.of(context).colorScheme.surface,
           decoration: InputDecoration(
             labelText: l10n.wifiNetworkLabel,
-            border: const OutlineInputBorder(),
             isDense: true,
             suffixIcon: controller.wifiNetworksLoading
                 ? const Padding(
@@ -263,7 +262,6 @@ class _NetworkDiagnosticsViewState extends State<NetworkDiagnosticsView> {
               decoration: InputDecoration(
                 labelText: l10n.wifiNetworkName,
                 hintText: l10n.wifiNetworkNameHint,
-                border: const OutlineInputBorder(),
                 isDense: true,
               ),
             ),

@@ -27,42 +27,39 @@ class GuidancePanel extends StatelessWidget {
       child: GlassContainer(
         color: containerColor.withValues(alpha: isDark ? 0.45 : 0.65),
         borderColor: containerColor.withValues(alpha: isDark ? 0.6 : 0.8),
-        child: Padding(
-          padding: const EdgeInsets.all(16.0),
-          child: Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Icon(
-                controller.guidanceIsError
-                    ? Icons.warning_amber_rounded
-                    : Icons.tips_and_updates_outlined,
-                color: iconColor,
-              ),
-              const SizedBox(width: 12),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      controller.guidanceTitle!,
-                      style: Theme.of(context)
-                          .textTheme
-                          .titleMedium
-                          ?.copyWith(fontWeight: FontWeight.w600),
-                    ),
-                    if (controller.guidanceBullets.isNotEmpty) ...[
-                      const SizedBox(height: 8),
-                      for (final bullet in controller.guidanceBullets)
-                        Padding(
-                          padding: const EdgeInsets.only(bottom: 6.0),
-                          child: Text('• $bullet'),
-                        ),
-                    ],
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Icon(
+              controller.guidanceIsError
+                  ? Icons.warning_amber_rounded
+                  : Icons.tips_and_updates_outlined,
+              color: iconColor,
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    controller.guidanceTitle!,
+                    style: Theme.of(context)
+                        .textTheme
+                        .titleMedium
+                        ?.copyWith(fontWeight: FontWeight.w600),
+                  ),
+                  if (controller.guidanceBullets.isNotEmpty) ...[
+                    const SizedBox(height: 8),
+                    for (final bullet in controller.guidanceBullets)
+                      Padding(
+                        padding: const EdgeInsets.only(bottom: 6.0),
+                        child: Text('• $bullet'),
+                      ),
                   ],
-                ),
+                ],
               ),
-            ],
-          ),
+            ),
+          ],
         ),
       ),
     );

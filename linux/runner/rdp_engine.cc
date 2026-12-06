@@ -184,14 +184,14 @@ std::string Utf16ToUtf8(const BYTE* data, UINT32 size) {
 }
 
 void AnnounceClipboard(RdpEngineImpl* impl) {
-  auto* context = static_cast<CliprdrClientContext*>(impl->cliprdr_context);
-  if (context == nullptr || !impl->clipboard_ready) return;
-
-  std::string text;
+  CliprdrClientContext* context = nullptr;
   {
     std::lock_guard<std::mutex> lock(impl->clipboard_mutex);
-    if (!impl->clipboard_pending || impl->clipboard_text.empty()) return;
-    text = impl->clipboard_text;
+    context = static_cast<CliprdrClientContext*>(impl->cliprdr_context);
+    if (context == nullptr || !impl->clipboard_ready ||
+        !impl->clipboard_pending || impl->clipboard_text.empty()) {
+      return;
+    }
     impl->clipboard_pending = false;
   }
 
@@ -211,7 +211,10 @@ UINT ClipboardMonitorReady(CliprdrClientContext* context,
   auto* impl = static_cast<RdpEngineImpl*>(context != nullptr ? context->custom
                                                               : nullptr);
   if (impl == nullptr) return CHANNEL_RC_OK;
-  impl->clipboard_ready = true;
+  {
+    std::lock_guard<std::mutex> lock(impl->clipboard_mutex);
+    impl->clipboard_ready = true;
+  }
   AnnounceClipboard(impl);
   return CHANNEL_RC_OK;
 }
@@ -293,8 +296,11 @@ void OnChannelConnected(void* context, const ChannelConnectedEventArgs* e) {
   cliprdr->ServerFormatList = ClipboardServerFormatList;
   cliprdr->ServerFormatDataRequest = ClipboardServerFormatDataRequest;
   cliprdr->ServerFormatDataResponse = ClipboardServerFormatDataResponse;
-  impl->cliprdr_context = cliprdr;
-  impl->clipboard_ready = false;
+  {
+    std::lock_guard<std::mutex> lock(impl->clipboard_mutex);
+    impl->cliprdr_context = cliprdr;
+    impl->clipboard_ready = false;
+  }
 }
 
 void NotifyState(RdpEngineImpl* impl, RdpEngine::State state,
@@ -591,6 +597,13 @@ void RunEngineInternal(RdpEngineImpl* impl) {
   }
 
 cleanup:
+  // Detach impl->instance under instance_mutex before freerdp_disconnect so
+  // concurrent platform-thread input calls cannot touch a tearing-down context.
+  impl->connected = false;
+  {
+    std::lock_guard<std::mutex> lock(impl->instance_mutex);
+    impl->instance = nullptr;
+  }
   freerdp_disconnect(instance);
   if (instance->context != nullptr && instance->context->pubSub != nullptr) {
     PubSub_UnsubscribeChannelConnected(instance->context->pubSub,
@@ -605,15 +618,10 @@ cleanup:
       impl->clipboard_event = nullptr;
     }
   }
-  {
-    std::lock_guard<std::mutex> lock(impl->instance_mutex);
-    impl->instance = nullptr;
-  }
   t_current = nullptr;
   freerdp_context_free(instance);
   freerdp_free(instance);
 
-  impl->connected = false;
   impl->running = false;
   t_certificate = {};
   // Keep the last failure visible to the UI instead of replacing it with a

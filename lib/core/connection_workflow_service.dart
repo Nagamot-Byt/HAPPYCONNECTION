@@ -13,8 +13,16 @@ import 'package:medlink_connect/core/connection_attempt.dart';
 import 'package:medlink_connect/core/input_sanitizer.dart';
 import 'package:medlink_connect/core/wifi_confirmation.dart';
 import 'package:flutter_gen/gen_l10n/app_localizations.dart';
-import 'package:medlink_connect/features/ui/home_controller.dart'
-    show ConnectionStep;
+
+enum ConnectionStep {
+  idle,
+  diagnostics,
+  splitTunnel,
+  preLaunch,
+  launchRdp,
+  done,
+  error,
+}
 
 class WorkflowState {
   final ConnectionStep step;

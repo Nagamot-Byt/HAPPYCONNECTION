@@ -4,6 +4,7 @@ import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_gen/gen_l10n/app_localizations.dart';
+import 'package:medlink_connect/core/app_theme.dart';
 import 'package:medlink_connect/core/network_diagnostics.dart';
 import 'package:medlink_connect/core/rdp_launcher.dart';
 import 'package:medlink_connect/core/rdp_session.dart';
@@ -12,6 +13,7 @@ import 'package:medlink_connect/features/health_check/default_network_diagnostic
 import 'package:medlink_connect/features/rdp_launcher/default_rdp_launcher.dart';
 import 'package:medlink_connect/features/rdp_session/default_rdp_session.dart';
 import 'package:medlink_connect/features/rdp_session/keyboard_mapping.dart';
+import 'package:medlink_connect/features/ui/widgets/glass_container.dart';
 
 /// Full screen embedded RDP session.
 ///
@@ -605,69 +607,81 @@ class _RdpSessionScreenState extends State<RdpSessionScreen> {
     final connected = _state == RdpSessionState.connected && handle != null;
     final showFullscreen = connected && _fullscreen;
 
-    return Scaffold(
-      appBar: showFullscreen
+    return Container(
+      decoration: showFullscreen
           ? null
-          : AppBar(
-              title: Text(l10n.rdpSessionTitle),
-              actions: [
-                Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 12),
-                  child: Chip(
-                    avatar: Icon(
-                      connected ? Icons.circle : Icons.circle_outlined,
-                      size: 12,
-                      color: connected ? Colors.green : Colors.grey,
-                    ),
-                    label: Text(_statusText(l10n)),
-                  ),
-                ),
-                if (connected)
-                  ExcludeFocus(
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: _buildSessionActions(l10n, fullscreen: false),
-                    ),
-                  ),
-                const SizedBox(width: 8),
-              ],
+          : BoxDecoration(
+              gradient:
+                  AppTheme.backgroundGradient(Theme.of(context).brightness),
             ),
-      body: connected
-          ? Stack(
-              fit: StackFit.expand,
-              children: [
-                _RemoteDesktop(
-                  focusNode: _desktopFocusNode,
-                  session: _session,
-                  sessionId: handle.sessionId,
-                  textureId: handle.textureId,
-                  desktopWidth: _desktopWidth,
-                  desktopHeight: _desktopHeight,
-                  onViewportSize: _onViewportChanged,
+      child: Scaffold(
+        backgroundColor: showFullscreen ? Colors.black : Colors.transparent,
+        appBar: showFullscreen
+            ? null
+            : AppBar(
+                title: Text(
+                  l10n.rdpSessionTitle,
+                  overflow: TextOverflow.ellipsis,
                 ),
-                if (showFullscreen)
-                  Positioned(
-                    top: 8,
-                    right: 12,
-                    child: ExcludeFocus(
-                      child: Material(
-                        key: const ValueKey('rdp-fullscreen-bar'),
-                        color: Colors.black.withValues(alpha: 0.72),
-                        borderRadius: BorderRadius.circular(24),
-                        child: IconTheme(
-                          data: const IconThemeData(color: Colors.white),
-                          child: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children:
-                                _buildSessionActions(l10n, fullscreen: true),
+                actions: [
+                  Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 12),
+                    child: Chip(
+                      avatar: Icon(
+                        connected ? Icons.circle : Icons.circle_outlined,
+                        size: 12,
+                        color: connected ? Colors.green : Colors.grey,
+                      ),
+                      label: Text(_statusText(l10n)),
+                    ),
+                  ),
+                  if (connected)
+                    ExcludeFocus(
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: _buildSessionActions(l10n, fullscreen: false),
+                      ),
+                    ),
+                  const SizedBox(width: 8),
+                ],
+              ),
+        body: connected
+            ? Stack(
+                fit: StackFit.expand,
+                children: [
+                  _RemoteDesktop(
+                    focusNode: _desktopFocusNode,
+                    session: _session,
+                    sessionId: handle.sessionId,
+                    textureId: handle.textureId,
+                    desktopWidth: _desktopWidth,
+                    desktopHeight: _desktopHeight,
+                    onViewportSize: _onViewportChanged,
+                  ),
+                  if (showFullscreen)
+                    Positioned(
+                      top: 8,
+                      right: 12,
+                      child: ExcludeFocus(
+                        child: Material(
+                          key: const ValueKey('rdp-fullscreen-bar'),
+                          color: Colors.black.withValues(alpha: 0.72),
+                          borderRadius: BorderRadius.circular(24),
+                          child: IconTheme(
+                            data: const IconThemeData(color: Colors.white),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children:
+                                  _buildSessionActions(l10n, fullscreen: true),
+                            ),
                           ),
                         ),
                       ),
                     ),
-                  ),
-              ],
-            )
-          : _buildConnectPanel(l10n),
+                ],
+              )
+            : _buildConnectPanel(l10n),
+      ),
     );
   }
 
@@ -683,104 +697,105 @@ class _RdpSessionScreenState extends State<RdpSessionScreen> {
         padding: const EdgeInsets.all(24),
         child: ConstrainedBox(
           constraints: const BoxConstraints(maxWidth: 460),
-          child: Card(
-            child: Padding(
-              padding: const EdgeInsets.all(24),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  Icon(Icons.desktop_windows_outlined,
-                      size: 48, color: theme.colorScheme.primary),
+          child: GlassContainer(
+            padding: const EdgeInsets.all(24),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Icon(Icons.desktop_windows_outlined,
+                    size: 48, color: theme.colorScheme.primary),
+                const SizedBox(height: 12),
+                Text(
+                  target,
+                  textAlign: TextAlign.center,
+                  style: theme.textTheme.titleMedium,
+                ),
+                const SizedBox(height: 20),
+                TextField(
+                  controller: _passwordController,
+                  obscureText: true,
+                  enabled: !connecting,
+                  decoration: InputDecoration(
+                    labelText: l10n.rdpSessionPasswordLabel,
+                    helperText: l10n.rdpSessionPasswordHint,
+                  ),
+                  onSubmitted: (_) => _connect(),
+                ),
+                SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: Text(l10n.rdpSessionIgnoreCertificate),
+                  subtitle: Text(l10n.rdpSessionIgnoreCertificateHint),
+                  value: _ignoreCertificate,
+                  onChanged: connecting
+                      ? null
+                      : (value) => setState(() => _ignoreCertificate = value),
+                ),
+                if (_trustedFingerprint.isNotEmpty && !connecting)
+                  Align(
+                    alignment: Alignment.centerLeft,
+                    child: TextButton.icon(
+                      onPressed: _forgetTrustedCertificate,
+                      icon: const Icon(Icons.lock_reset, size: 18),
+                      label: Text(l10n.rdpSessionForgetCertificate),
+                    ),
+                  ),
+                if (_sessionUnavailable) ...[
                   const SizedBox(height: 12),
                   Text(
-                    target,
-                    textAlign: TextAlign.center,
-                    style: theme.textTheme.titleMedium,
-                  ),
-                  const SizedBox(height: 20),
-                  TextField(
-                    controller: _passwordController,
-                    obscureText: true,
-                    enabled: !connecting,
-                    decoration: InputDecoration(
-                      labelText: l10n.rdpSessionPasswordLabel,
-                      helperText: l10n.rdpSessionPasswordHint,
-                      border: const OutlineInputBorder(),
-                    ),
-                    onSubmitted: (_) => _connect(),
-                  ),
-                  SwitchListTile(
-                    contentPadding: EdgeInsets.zero,
-                    title: Text(l10n.rdpSessionIgnoreCertificate),
-                    subtitle: Text(l10n.rdpSessionIgnoreCertificateHint),
-                    value: _ignoreCertificate,
-                    onChanged: connecting
-                        ? null
-                        : (value) => setState(() => _ignoreCertificate = value),
-                  ),
-                  if (_trustedFingerprint.isNotEmpty && !connecting)
-                    Align(
-                      alignment: Alignment.centerLeft,
-                      child: TextButton.icon(
-                        onPressed: _forgetTrustedCertificate,
-                        icon: const Icon(Icons.lock_reset, size: 18),
-                        label: Text(l10n.rdpSessionForgetCertificate),
-                      ),
-                    ),
-                  if (_sessionUnavailable) ...[
-                    const SizedBox(height: 12),
-                    Text(
-                      l10n.rdpSessionNotAvailable,
-                      style: TextStyle(color: theme.colorScheme.error),
-                    ),
-                  ],
-                  if (_sessionUnavailable ||
-                      _sessionCreationFailed ||
-                      _state == RdpSessionState.failed) ...[
-                    const SizedBox(height: 8),
-                    OutlinedButton.icon(
-                      onPressed: _busy ? null : _launchExternal,
-                      icon: const Icon(Icons.open_in_new),
-                      label: Text(l10n.rdpSessionOpenExternal),
-                    ),
-                  ],
-                  if (_message != null) ...[
-                    const SizedBox(height: 16),
-                    Text(
-                      _state == RdpSessionState.certificate
-                          ? l10n.rdpSessionCertificateBody
-                          : _message!,
-                      style: TextStyle(color: theme.colorScheme.error),
-                    ),
-                  ],
-                  if (_reconnectAttempts > 0 &&
-                      _state != RdpSessionState.connected) ...[
-                    const SizedBox(height: 12),
-                    Text(
-                      l10n.rdpSessionReconnecting(_reconnectAttempts),
-                      style: theme.textTheme.bodySmall,
-                    ),
-                  ],
-                  const SizedBox(height: 20),
-                  FilledButton.icon(
-                    onPressed:
-                        connecting || _sessionUnavailable ? null : _connect,
-                    icon: connecting
-                        ? const SizedBox(
-                            width: 16,
-                            height: 16,
-                            child: CircularProgressIndicator(strokeWidth: 2),
-                          )
-                        : const Icon(Icons.play_arrow),
-                    label: Text(
-                      _state == RdpSessionState.failed
-                          ? l10n.rdpSessionReconnect
-                          : l10n.rdpSessionConnect,
-                    ),
+                    l10n.rdpSessionNotAvailable,
+                    style: TextStyle(color: theme.colorScheme.error),
                   ),
                 ],
-              ),
+                if (_sessionUnavailable ||
+                    _sessionCreationFailed ||
+                    _state == RdpSessionState.failed) ...[
+                  const SizedBox(height: 8),
+                  OutlinedButton.icon(
+                    onPressed: _busy ? null : _launchExternal,
+                    icon: const Icon(Icons.open_in_new),
+                    label: Text(l10n.rdpSessionOpenExternal),
+                  ),
+                ],
+                if (_message != null) ...[
+                  const SizedBox(height: 16),
+                  Text(
+                    _state == RdpSessionState.certificate
+                        ? l10n.rdpSessionCertificateBody
+                        : _message!,
+                    style: TextStyle(color: theme.colorScheme.error),
+                  ),
+                ],
+                if (_reconnectAttempts > 0 &&
+                    _state != RdpSessionState.connected) ...[
+                  const SizedBox(height: 12),
+                  Text(
+                    l10n.rdpSessionReconnecting(_reconnectAttempts),
+                    style: theme.textTheme.bodySmall,
+                  ),
+                ],
+                const SizedBox(height: 20),
+                FilledButton.icon(
+                  onPressed:
+                      connecting || _sessionUnavailable ? null : _connect,
+                  icon: connecting
+                      ? SizedBox(
+                          width: 16,
+                          height: 16,
+                          child: CircularProgressIndicator(
+                            strokeWidth: 2,
+                            color: theme.colorScheme.onSurface
+                                .withValues(alpha: 0.6),
+                          ),
+                        )
+                      : const Icon(Icons.play_arrow),
+                  label: Text(
+                    _state == RdpSessionState.failed
+                        ? l10n.rdpSessionReconnect
+                        : l10n.rdpSessionConnect,
+                  ),
+                ),
+              ],
             ),
           ),
         ),
@@ -818,6 +833,21 @@ class _RemoteDesktopState extends State<_RemoteDesktop> {
   int _activeButton = 0;
   int _lastX = 0;
   int _lastY = 0;
+  Size? _lastReportedSize;
+
+  void _releasePressedKeys() {
+    if (_pressedScancodes.isEmpty) return;
+    final pressed = _pressedScancodes.values.toList(growable: false);
+    _pressedScancodes.clear();
+    for (final scancode in pressed) {
+      final flags = 0x8000 | (scancode.extended ? 0x0100 : 0);
+      unawaited(widget.session.sendKey(
+        sessionId: widget.sessionId,
+        flags: flags,
+        scancode: scancode.code,
+      ));
+    }
+  }
 
   int? _buttonFlag(int buttons) {
     if (buttons & kPrimaryButton != 0) return 0x1000;
@@ -931,8 +961,10 @@ class _RemoteDesktopState extends State<_RemoteDesktop> {
           child: LayoutBuilder(
             builder: (context, constraints) {
               final size = Size(constraints.maxWidth, constraints.maxHeight);
+              final viewport = MediaQuery.maybeSizeOf(context) ?? size;
               final onViewportSize = widget.onViewportSize;
-              if (onViewportSize != null) {
+              if (onViewportSize != null && viewport != _lastReportedSize) {
+                _lastReportedSize = viewport;
                 WidgetsBinding.instance.addPostFrameCallback((_) {
                   onViewportSize(size);
                 });
@@ -957,10 +989,19 @@ class _RemoteDesktopState extends State<_RemoteDesktop> {
                       event, size, _activeButton != 0 ? _activeButton : 0x1000);
                   _activeButton = 0;
                 },
+                onPointerCancel: (event) {
+                  if (_activeButton != 0) {
+                    _sendMouse(event, size, _activeButton);
+                    _activeButton = 0;
+                  }
+                },
                 onPointerSignal: (event) {
                   if (event is PointerScrollEvent) {
                     final scrollingUp = event.scrollDelta.dy < 0;
-                    final rotation = scrollingUp ? 120 : (0x0100 | 120);
+                    // 9-bit signed wheel delta in RDP TS_POINTER_EVENT:
+                    // +120 = 0x0078, -120 = 0x0188 (PTR_FLAGS_WHEEL_NEGATIVE | (-120 & 0xFF)).
+                    final rotation =
+                        scrollingUp ? 120 : (0x0100 | ((-120) & 0xFF));
                     unawaited(widget.session.sendMouse(
                       sessionId: widget.sessionId,
                       flags: 0x0200 | rotation,
@@ -972,6 +1013,11 @@ class _RemoteDesktopState extends State<_RemoteDesktop> {
                 child: Focus(
                   focusNode: widget.focusNode,
                   autofocus: true,
+                  onFocusChange: (hasFocus) {
+                    if (!hasFocus) {
+                      _releasePressedKeys();
+                    }
+                  },
                   onKeyEvent: _onKeyEvent,
                   // The remote desktop is requested at the physical resolution
                   // of the window, so nearest-neighbour keeps text crisp.

@@ -11,15 +11,18 @@ INSTALACIÓN:
 
 PRIMERA APERTURA:
 
-- La aplicación no está notarizada por Apple. Si macOS muestra una advertencia,
-  haz clic derecho sobre "MedLink Connect.app" y elige "Abrir".
-- Si macOS sigue bloqueando la aplicación, abre Ajustes del Sistema >
-  Privacidad y seguridad y permite abrirla.
+- La aplicación no está notarizada por Apple.
+- En macOS 15 (Sequoia) o posterior, tras intentar abrirla, ve a Ajustes del
+  Sistema > Privacidad y seguridad y pulsa "Abrir de todos modos".
+- En versiones anteriores de macOS también puedes hacer clic derecho sobre
+  "MedLink Connect.app" y elegir "Abrir".
 
 COMPATIBILIDAD:
 
 - Aplicación universal para Mac con Intel (x86_64) y Apple Silicon (arm64).
 - Requiere macOS 10.14 o posterior.
+- Para sesiones RDP requiere tener instalado Microsoft Remote Desktop /
+  Windows App en macOS.
 
 NOTAS:
 

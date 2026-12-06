@@ -627,4 +627,48 @@ void main() {
     await tester.pump();
     expect(session.keyEvents, contains((0, 0x01)));
   });
+
+  testWidgets('releases pressed keys when remote desktop loses focus',
+      (tester) async {
+    final session = FakeRdpSession();
+    await pumpScreen(tester, session);
+
+    await tester.tap(find.text('Conectar'));
+    await tester.pumpAndSettle();
+
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+    await tester.pump();
+    expect(session.keyEvents, contains((0, 0x1D)));
+
+    FocusManager.instance.primaryFocus?.unfocus();
+    await tester.pump();
+    expect(session.keyEvents, contains((0x8000, 0x1D)));
+  });
+
+  testWidgets(
+      'releases active mouse button on pointer cancel and encodes wheel',
+      (tester) async {
+    final session = FakeRdpSession();
+    await pumpScreen(tester, session);
+
+    await tester.tap(find.text('Conectar'));
+    await tester.pumpAndSettle();
+
+    final center = tester.getCenter(find.byType(Texture));
+    final pointer = TestPointer(1, PointerDeviceKind.mouse);
+    await tester.sendEventToBinding(pointer.down(center));
+    await tester.sendEventToBinding(pointer.cancel());
+    await tester.sendEventToBinding(pointer.scroll(const Offset(0, 120)));
+    await tester.pump();
+
+    expect(
+      session.mouseEvents
+          .any((e) => (e.$1 & 0x1000) != 0 && (e.$1 & 0x8000) == 0),
+      isTrue,
+    );
+    expect(
+      session.mouseEvents.any((e) => e.$1 == 0x0388),
+      isTrue,
+    );
+  });
 }

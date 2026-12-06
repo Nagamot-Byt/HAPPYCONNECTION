@@ -29,6 +29,7 @@ if command -v ldd >/dev/null 2>&1; then
         echo "  Sin esas bibliotecas, el ejecutable NO podrá iniciar."
         echo "  En Debian/Ubuntu se recomienda instalar el paquete .deb (sudo apt install ./medlink-connect_*.deb)."
         echo ""
+        exit 1
     fi
 fi
 
@@ -82,7 +83,7 @@ Icon=$ICON_PATH
 Path=$APP_DIR
 Terminal=false
 Type=Application
-Categories=Network;Utility;
+Categories=Network;RemoteAccess;
 StartupWMClass=com.medlinkconnect.medlink_connect
 EOF
 

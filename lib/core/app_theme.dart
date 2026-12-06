@@ -25,10 +25,10 @@ class AppTheme {
   ];
 
   static const List<Color> _darkBackground = [
-    Color(0xFF0F172A),
-    Color(0xFF003049),
-    Color(0xFF1565C0),
-    Color(0xFF00897B),
+    Color(0xFF0A101D),
+    Color(0xFF0C2239),
+    Color(0xFF103B5E),
+    Color(0xFF0C4A4D),
   ];
 
   /// Gradient used by the app shell for the active brightness.

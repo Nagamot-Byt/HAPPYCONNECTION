@@ -15,8 +15,6 @@ import 'package:medlink_connect/core/network_diagnostics.dart';
 import 'package:medlink_connect/core/rdp_launcher.dart';
 import 'package:medlink_connect/core/rdp_session.dart';
 import 'package:medlink_connect/core/wifi_manager.dart';
-import 'package:medlink_connect/features/ui/home_controller.dart'
-    show ConnectionStep;
 
 class MockRouteManager extends Mock implements RouteManager {}
 

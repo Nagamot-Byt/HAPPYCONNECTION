@@ -17,18 +17,10 @@ import 'package:medlink_connect/features/ui/home_models.dart';
 import 'package:medlink_connect/features/ui/server_preset_selector.dart';
 import 'package:medlink_connect/features/wifi/wifi_connection_coordinator.dart';
 
+export 'package:medlink_connect/core/connection_workflow_service.dart'
+    show ConnectionStep;
 export 'package:medlink_connect/features/ui/home_models.dart'
     show ConnectionLogEntry, ServerPreset;
-
-enum ConnectionStep {
-  idle,
-  diagnostics,
-  splitTunnel,
-  preLaunch,
-  launchRdp,
-  done,
-  error,
-}
 
 class HomeController extends ChangeNotifier {
   final SettingsStorage? settings;

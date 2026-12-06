@@ -30,7 +30,11 @@ log "Descargando dependencias"
 flutter pub get
 
 log "Instalando pods de macOS"
-(cd macos && pod install)
+if [ -f macos/Podfile ]; then
+  (cd macos && pod install)
+else
+  log "Sin macos/Podfile; se omite pod install"
+fi
 
 log "Compilando macOS release"
 flutter build macos --release

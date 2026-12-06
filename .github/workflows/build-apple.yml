@@ -2,6 +2,10 @@ name: Build & Run Apple (macOS + iOS Simulator)
 
 on:
   workflow_dispatch:
+  push:
+    branches: [ master, main, 'build/**', 'feat/**', 'fix/**' ]
+    tags:
+      - 'v*'
 
 jobs:
   macos:
@@ -29,7 +33,12 @@ jobs:
             "$APP/Contents/MacOS/medlink_connect" &
             PID=$!
             sleep 10
-            kill $PID 2>/dev/null || true
+            if ! kill -0 "$PID" 2>/dev/null; then
+              wait "$PID"
+              echo "macOS executable exited prematurely."
+              exit 1
+            fi
+            kill "$PID" 2>/dev/null || true
             echo "macOS executable validated."
           else
             echo "App not found at $APP"
@@ -48,6 +57,7 @@ jobs:
           if-no-files-found: error
 
   ios-simulator:
+    if: github.event_name == 'workflow_dispatch'
     runs-on: macos-15
     steps:
       - name: Checkout repo

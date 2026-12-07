@@ -1,6 +1,6 @@
 # MedLink Connect — instaladores de escritorio y móvil
 
-Versión actual: `0.2.0` (definida en `pubspec.yaml`).
+Versión actual: `0.2.1` (definida en `pubspec.yaml`).
 
 Cada plataforma tiene su propia carpeta con un instalador de un solo clic y un
 README específico.

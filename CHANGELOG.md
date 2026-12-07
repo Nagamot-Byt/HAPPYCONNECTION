@@ -2,6 +2,27 @@
 
 Todas las versiones relevantes de MedLink Connect.
 
+## [0.2.1] - 2026-12-07
+
+### Añadido
+
+- Protocolo de validación en campo para el piloto hospitalario en Windows y
+  Linux (`docs/PILOTO_PRUEBAS_CAMPO.md`).
+- Gate de calidad (`quality-gate`), verificación de artefactos `.deb`/Windows/APK,
+  notas automáticas desde `CHANGELOG.md`, compilación `.aab` y soporte opcional
+  de firma de release Android en `.github/workflows/build-desktop.yml`.
+
+### Cambiado
+
+- Refactorización ARQ-01: extracción de `RemoteDesktopView`
+  (`lib/features/rdp_session/remote_desktop_view.dart`), tablas de teclado en
+  `lib/features/rdp_session/keyboard_mapping.dart` y `ConnectionTroubleshooter`
+  (`lib/features/health_check/connection_troubleshooter.dart`) desde
+  `RdpSessionScreen` y `HomeController`, manteniendo intactas las APIs públicas.
+- Actualización de `README.md` y `dist/README_INSTALADORES.md` para reflejar el
+  cliente FreeRDP 3 embebido en Linux, el uso de `passwd-file` temporal en
+  `nmcli` y la versión `0.2.1`.
+
 ## [0.2.0] - 2026-12-06
 
 ### Añadido

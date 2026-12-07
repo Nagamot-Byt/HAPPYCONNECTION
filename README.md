@@ -1,6 +1,6 @@
 # MedLink Connect
 
-Aplicación de escritorio en Flutter para **Windows** (validado) que guía la conexión a una red hospitalaria, prepara el **túnel dividido por rutas estáticas** hacia subredes internas y abre la sesión **RDP** con el cliente nativo de Microsoft (`mstsc.exe`).
+Aplicación en Flutter para **Windows** y **Linux** que guía la conexión a una red hospitalaria, prepara el **túnel dividido por rutas estáticas** hacia los servidores internos y abre la sesión **RDP** (con `mstsc.exe` en Windows o el cliente **FreeRDP 3 embebido** / cliente externo en Linux).
 
 ## Arquitectura (clave)
 
@@ -8,31 +8,31 @@ MedLink Connect **NO** implementa un túnel VPN completo (WireGuard/OpenVPN). Ut
 
 1. Conexión a la red Wi-Fi hospitalaria
 2. Obtención de gateway e interfaz activa
-3. Resolución del servidor RDP (preset o IP) y alta automática de rutas `/32` (`route add` / `New-NetRoute`) vía el gateway hospitalario, sin pedir subredes al usuario
+3. Resolución del servidor RDP (preset o IP) y alta automática de rutas `/32` (`route add` / `New-NetRoute` / `ip route`) vía el gateway hospitalario, sin pedir subredes al usuario
 4. Verificación de rutas instaladas
 5. Comprobación de alcance TCP:3389 al servidor RDP
-6. Generación de `.rdp` optimizado y lanzamiento con `mstsc.exe`
-7. **Rollback automático** si falla tras habilitar rutas
+6. Apertura de sesión RDP embebida en Linux (FreeRDP 3) o generación de `.rdp` optimizado y lanzamiento con `mstsc.exe` / cliente externo
+7. **Rollback automático** si falla o se cancela tras habilitar rutas
 
-**Flujo end-to-end:** `Wi-Fi → Gateway/Interfaz → Rutas /32 → TCP:3389 → Lanzamiento mstsc`
+**Flujo end-to-end:** `Wi-Fi → Gateway/Interfaz → Rutas /32 → TCP:3389 → Sesión RDP (embebida o mstsc/externo)`
 
 ## Características
 
 - **Wi-Fi**: Escaneo, conexión a redes abiertas o con clave, espera a conexión real con gateway/interfaz
 - **Split-tunnel por rutas**: Solo el tráfico al servidor RDP va por la interfaz hospitalaria (rutas `/32` automáticas)
-- **Detección robusta**: Gateway/interfaz vía `GetAdaptersAddresses`, PowerShell `Get-NetRoute`, `route print` o `GetIpForwardTable2`
-- **RDP optimizado**: Perfiles `Adaptativo`, `Máxima estabilidad`, `Máxima velocidad` con generación dinámica `.rdp`
-- **Diagnósticos**: Ping, TCP:3389, verificación de rutas, solucionador automático
+- **Detección robusta**: Gateway/interfaz vía `GetAdaptersAddresses`, PowerShell `Get-NetRoute`, `route print` o `GetIpForwardTable2` (Windows) y `nmcli`/`ip` (Linux)
+- **RDP optimizado y embebido**: Perfiles `Adaptativo`, `Máxima estabilidad`, `Máxima velocidad` en Windows (`mstsc.exe`); cliente FreeRDP 3 embebido en Linux con portapapeles (`cliprdr`), audio ALSA opcional (`rdpsnd`), verificación TOFU, modo pantalla completa y respaldo a cliente externo
+- **Diagnósticos**: Ping, TCP:3389, verificación de rutas, solucionador automático y cancelación cooperativa (`ConnectionAttempt`)
 - **Seguridad**: Rollback seguro por tracking LUID/prefijo, borrado solo de rutas con next-hop
 
 ## Plataformas
 
 | Plataforma | Estado | Notas |
 |---|---|---|
-| **Windows** | Validado / Principal | Requiere **Ejecutar como Administrador** para modificar rutas estáticas |
-| **Linux** | Compilable / experimental | Wi-Fi vía NetworkManager (`nmcli`); rutas requieren `sudo`/polkit |
+| **Windows** | Validado / Principal | Requiere **Ejecutar como Administrador** para modificar rutas estáticas; usa `mstsc.exe` |
+| **Linux** | Validado en CI / Piloto | Cliente RDP embebido (FreeRDP 3) + respaldo externo; Wi-Fi vía `nmcli`; rutas con `sudo`/`pkexec` (pendiente validación en hardware hospitalario real) |
 | **macOS** | RDP sobre red existente / split tunnel no soportado | Requiere un helper privilegiado (`SMAppService`) que no forma parte de este release. Guía de compilación en `dist/macOS/` |
-| **Android** | Compilable / experimental | APK y AAB release verificados con `targetSdk 36` (2026-10-30). Wi-Fi nativo no implementado: usar una red ya conectada; las rutas requieren root. RDP se abre con un cliente externo |
+| **Android** | Compilable / Piloto | APK y AAB release verificados con `targetSdk 36` (`minSdk 23`). Wi-Fi nativo no implementado: usar una red ya conectada; las rutas requieren root. RDP se abre con un cliente externo |
 | **iOS** | RDP sobre red existente / split tunnel no soportado | Requiere `NetworkExtension` (`NEPacketTunnelProvider`) y entitlements de Personal VPN, fuera de este release |
 
 En Windows la app genera perfiles Wi-Fi WPA2-PSK. En Linux usa NetworkManager (`nmcli`) y requiere que el servicio esté activo y el usuario tenga permiso para gestionar conexiones. Para redes WPA2-Enterprise o WPA3 debe existir un perfil previo en el sistema operativo.
@@ -40,12 +40,14 @@ En Windows la app genera perfiles Wi-Fi WPA2-PSK. En Linux usa NetworkManager (`
 ## Seguridad y limitaciones
 
 - Las credenciales RDP (`usuario` y `dominio`) se guardan cifradas con el
-  almacén seguro del sistema. La contraseña Wi-Fi nunca se persiste.
-- En Windows, la clave Wi-Fi se entrega a la API WLAN del sistema; Windows la
-  conserva en el perfil de red administrado por el SO y MedLink Connect no la
-  vuelve a leer.
-- En Linux, la clave Wi-Fi se entrega a `nmcli` como argumento de proceso y no
-  se persiste en la configuración de MedLink Connect.
+  almacén seguro del sistema. La contraseña Wi-Fi y la contraseña RDP nunca se
+  persisten en la configuración de la app.
+- En Windows, la clave Wi-Fi se entrega a la API WLAN del sistema (con borrado
+  de memoria nativa mediante `SecureZeroMemory`); Windows la conserva en el
+  perfil de red administrado por el SO y MedLink Connect no la vuelve a leer.
+- En Linux, la clave Wi-Fi se escribe en un archivo temporal `passwd-file`
+  (`0600`) con borrado volátil tras pasarlo a `nmcli` y se elimina al terminar
+  (nunca se pasa por línea de comandos ni se persiste en MedLink Connect).
 - El diagnóstico usa como objetivo el host RDP configurado o, si no existe, el
   gateway de la red hospitalaria. No depende de `8.8.8.8` ni de Internet.
 - El submódulo `native/freerdp/` se conserva como referencia; no se importa en
@@ -136,6 +138,7 @@ Detalles y requisitos por plataforma en `dist/README_INSTALADORES.md`.
 ## Documentación
 
 - `CHANGELOG.md` — historial de versiones.
+- `docs/PILOTO_PRUEBAS_CAMPO.md` — protocolo de validación en campo (Windows y Linux hospitalarios).
 - `docs/audits/` — auditorías técnicas.
 - `dist/README_INSTALADORES.md` — empaquetado por plataforma.
 

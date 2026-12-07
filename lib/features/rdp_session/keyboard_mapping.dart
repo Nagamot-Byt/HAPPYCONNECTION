@@ -9,6 +9,8 @@
 /// expects.
 library;
 
+import 'package:flutter/services.dart';
+
 /// A scancode plus whether the extended (0xE0) prefix is required.
 typedef RdpScancode = ({int code, bool extended});
 
@@ -144,4 +146,106 @@ RdpScancode? scancodeForHidUsage(int usage) {
     _hidKeypadPeriod => (code: 0x53, extended: true),
     _ => null,
   };
+}
+
+final Map<LogicalKeyboardKey, int> _usPrintableScancodes = {
+  LogicalKeyboardKey.keyA: 0x1E,
+  LogicalKeyboardKey.keyB: 0x30,
+  LogicalKeyboardKey.keyC: 0x2E,
+  LogicalKeyboardKey.keyD: 0x20,
+  LogicalKeyboardKey.keyE: 0x12,
+  LogicalKeyboardKey.keyF: 0x21,
+  LogicalKeyboardKey.keyG: 0x22,
+  LogicalKeyboardKey.keyH: 0x23,
+  LogicalKeyboardKey.keyI: 0x17,
+  LogicalKeyboardKey.keyJ: 0x24,
+  LogicalKeyboardKey.keyK: 0x25,
+  LogicalKeyboardKey.keyL: 0x26,
+  LogicalKeyboardKey.keyM: 0x32,
+  LogicalKeyboardKey.keyN: 0x31,
+  LogicalKeyboardKey.keyO: 0x18,
+  LogicalKeyboardKey.keyP: 0x19,
+  LogicalKeyboardKey.keyQ: 0x10,
+  LogicalKeyboardKey.keyR: 0x13,
+  LogicalKeyboardKey.keyS: 0x1F,
+  LogicalKeyboardKey.keyT: 0x14,
+  LogicalKeyboardKey.keyU: 0x16,
+  LogicalKeyboardKey.keyV: 0x2F,
+  LogicalKeyboardKey.keyW: 0x11,
+  LogicalKeyboardKey.keyX: 0x2D,
+  LogicalKeyboardKey.keyY: 0x15,
+  LogicalKeyboardKey.keyZ: 0x2C,
+  LogicalKeyboardKey.digit1: 0x02,
+  LogicalKeyboardKey.digit2: 0x03,
+  LogicalKeyboardKey.digit3: 0x04,
+  LogicalKeyboardKey.digit4: 0x05,
+  LogicalKeyboardKey.digit5: 0x06,
+  LogicalKeyboardKey.digit6: 0x07,
+  LogicalKeyboardKey.digit7: 0x08,
+  LogicalKeyboardKey.digit8: 0x09,
+  LogicalKeyboardKey.digit9: 0x0A,
+  LogicalKeyboardKey.digit0: 0x0B,
+  LogicalKeyboardKey.minus: 0x0C,
+  LogicalKeyboardKey.equal: 0x0D,
+  LogicalKeyboardKey.bracketLeft: 0x1A,
+  LogicalKeyboardKey.bracketRight: 0x1B,
+  LogicalKeyboardKey.backslash: 0x2B,
+  LogicalKeyboardKey.semicolon: 0x27,
+  LogicalKeyboardKey.quote: 0x28,
+  LogicalKeyboardKey.comma: 0x33,
+  LogicalKeyboardKey.period: 0x34,
+  LogicalKeyboardKey.slash: 0x35,
+  LogicalKeyboardKey.backquote: 0x29,
+};
+
+final Map<LogicalKeyboardKey, RdpScancode> _logicalControlScancodes = {
+  LogicalKeyboardKey.enter: (code: 0x1C, extended: false),
+  LogicalKeyboardKey.numpadEnter: (code: 0x1C, extended: true),
+  LogicalKeyboardKey.backspace: (code: 0x0E, extended: false),
+  LogicalKeyboardKey.tab: (code: 0x0F, extended: false),
+  LogicalKeyboardKey.escape: (code: 0x01, extended: false),
+  LogicalKeyboardKey.space: (code: 0x39, extended: false),
+  LogicalKeyboardKey.arrowUp: (code: 0x48, extended: true),
+  LogicalKeyboardKey.arrowDown: (code: 0x50, extended: true),
+  LogicalKeyboardKey.arrowLeft: (code: 0x4B, extended: true),
+  LogicalKeyboardKey.arrowRight: (code: 0x4D, extended: true),
+  LogicalKeyboardKey.insert: (code: 0x52, extended: true),
+  LogicalKeyboardKey.delete: (code: 0x53, extended: true),
+  LogicalKeyboardKey.home: (code: 0x47, extended: true),
+  LogicalKeyboardKey.end: (code: 0x4F, extended: true),
+  LogicalKeyboardKey.pageUp: (code: 0x49, extended: true),
+  LogicalKeyboardKey.pageDown: (code: 0x51, extended: true),
+  LogicalKeyboardKey.shiftLeft: (code: 0x2A, extended: false),
+  LogicalKeyboardKey.shiftRight: (code: 0x36, extended: false),
+  LogicalKeyboardKey.controlLeft: (code: 0x1D, extended: false),
+  LogicalKeyboardKey.controlRight: (code: 0x1D, extended: true),
+  LogicalKeyboardKey.altLeft: (code: 0x38, extended: false),
+  LogicalKeyboardKey.altRight: (code: 0x38, extended: true),
+  LogicalKeyboardKey.metaLeft: (code: 0x5B, extended: true),
+  LogicalKeyboardKey.metaRight: (code: 0x5C, extended: true),
+  LogicalKeyboardKey.capsLock: (code: 0x3A, extended: false),
+  LogicalKeyboardKey.f1: (code: 0x3B, extended: false),
+  LogicalKeyboardKey.f2: (code: 0x3C, extended: false),
+  LogicalKeyboardKey.f3: (code: 0x3D, extended: false),
+  LogicalKeyboardKey.f4: (code: 0x3E, extended: false),
+  LogicalKeyboardKey.f5: (code: 0x3F, extended: false),
+  LogicalKeyboardKey.f6: (code: 0x40, extended: false),
+  LogicalKeyboardKey.f7: (code: 0x41, extended: false),
+  LogicalKeyboardKey.f8: (code: 0x42, extended: false),
+  LogicalKeyboardKey.f9: (code: 0x43, extended: false),
+  LogicalKeyboardKey.f10: (code: 0x44, extended: false),
+  LogicalKeyboardKey.f11: (code: 0x57, extended: false),
+  LogicalKeyboardKey.f12: (code: 0x58, extended: false),
+};
+
+/// Fallback US-layout scancodes for printable keys when a command modifier is
+/// active and the physical HID usage could not be resolved.
+RdpScancode? printableScancodeForLogicalKey(LogicalKeyboardKey key) {
+  final code = _usPrintableScancodes[key];
+  return code == null ? null : (code: code, extended: false);
+}
+
+/// PS/2 set 1 scancode for non-printable navigation, modifier and function keys.
+RdpScancode? scancodeForLogicalKey(LogicalKeyboardKey key) {
+  return _logicalControlScancodes[key];
 }

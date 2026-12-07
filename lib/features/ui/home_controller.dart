@@ -12,6 +12,7 @@ import 'package:medlink_connect/core/rdp_session.dart';
 import 'package:medlink_connect/core/route_manager.dart';
 import 'package:medlink_connect/core/settings_storage.dart';
 import 'package:medlink_connect/core/wifi_manager.dart';
+import 'package:medlink_connect/features/health_check/connection_troubleshooter.dart';
 import 'package:medlink_connect/features/ui/error_guidance.dart';
 import 'package:medlink_connect/features/ui/home_models.dart';
 import 'package:medlink_connect/features/ui/server_preset_selector.dart';
@@ -162,6 +163,15 @@ class HomeController extends ChangeNotifier {
       rdpHostCtrl.text = preset.host;
       rdpPortCtrl.text = preset.port.toString();
     },
+  );
+
+  late final ConnectionTroubleshooter _troubleshooter =
+      ConnectionTroubleshooter(
+    routeManager: routeManager,
+    networkDiagnostics: networkDiagnostics,
+    rdpLauncher: rdpLauncher,
+    l10n: l10n,
+    onLog: log,
   );
 
   String? _guidanceTitle;
@@ -692,40 +702,6 @@ class HomeController extends ChangeNotifier {
     );
   }
 
-  String? _diagnosticTarget() {
-    final rdpHost = rdpHostCtrl.text.trim();
-    if (rdpHost.isNotEmpty) {
-      try {
-        return InputSanitizer.sanitizeHostname(
-          rdpHost,
-          fieldName: l10n.rdpServer,
-        );
-      } on ArgumentError catch (e) {
-        log(
-          l10n.logInvalidConfiguration(l10n.rdpServer, '$e'),
-          isError: true,
-        );
-        return null;
-      }
-    }
-    final gateway = gatewayCtrl.text.trim();
-    if (gateway.isNotEmpty) {
-      try {
-        return InputSanitizer.sanitizeIpv4(
-          gateway,
-          fieldName: l10n.gateway,
-        );
-      } on ArgumentError catch (e) {
-        log(
-          l10n.logInvalidConfiguration(l10n.gateway, '$e'),
-          isError: true,
-        );
-        return null;
-      }
-    }
-    return null;
-  }
-
   Future<void> runDiagnostics() async {
     if (_busy) return;
     clearGuidance();
@@ -736,41 +712,10 @@ class HomeController extends ChangeNotifier {
 
     try {
       await _saveSettingsSafely();
-      try {
-        final dns = await networkDiagnostics.flushDns();
-        log(dns);
-      } catch (e) {
-        log(l10n.logDnsCacheError('$e'), isError: true);
-      }
-      try {
-        final cache = await networkDiagnostics.clearNetworkCaches();
-        log(cache);
-      } catch (e) {
-        log(l10n.logArpCacheError('$e'), isError: true);
-      }
-      final target = _diagnosticTarget();
-      if (target == null) {
-        log(l10n.logDiagnosticsTargetMissing, isError: true);
-      } else {
-        try {
-          final ping = await networkDiagnostics.ping(target);
-          if (ping != null) {
-            log(l10n.logPingResult(target, ping));
-          } else if (networkDiagnostics.lastProbeError != null) {
-            log(
-              l10n.logPingFailed(
-                target,
-                networkDiagnostics.lastProbeError!,
-              ),
-              isError: true,
-            );
-          } else {
-            log(l10n.logPingUnreachable(target), isError: true);
-          }
-        } catch (e) {
-          log(l10n.logPingFailed(target, '$e'), isError: true);
-        }
-      }
+      await _troubleshooter.runQuickDiagnostics(
+        rdpHost: rdpHostCtrl.text,
+        gateway: gatewayCtrl.text,
+      );
       log(l10n.logDiagnosticsDone);
       setGuidance(
         l10n.guidanceDiagnosticsDoneTitle,
@@ -794,9 +739,6 @@ class HomeController extends ChangeNotifier {
 
   Future<void> runConnectionTroubleshooter() async {
     if (_busy) return;
-    var gateway = gatewayCtrl.text.trim();
-    var iface = ifaceCtrl.text.trim();
-    final findings = <String>[];
 
     clearGuidance();
     _busy = true;
@@ -806,206 +748,29 @@ class HomeController extends ChangeNotifier {
 
     try {
       await _saveSettingsSafely();
-      WifiConnectionInfo? wifiInfo;
-      if (_isWifiSupported) {
-        wifiInfo = await syncCurrentWifiInfo(silent: true);
-        gateway = gatewayCtrl.text.trim();
-        iface = ifaceCtrl.text.trim();
-
-        if (wifiInfo == null || wifiInfo.ssid.trim().isEmpty) {
-          log(l10n.logNoActiveWifiError, isError: true);
-          findings.add(l10n.findingNoActiveWifi);
-        } else {
-          log(
-            l10n.logCurrentWifiSummary(
-              wifiInfo.ssid,
-              wifiInfo.interfaceName.isEmpty
-                  ? l10n.valueNotAvailable
-                  : wifiInfo.interfaceName,
-              wifiInfo.gateway.isEmpty
-                  ? l10n.valueNotAvailable
-                  : wifiInfo.gateway,
-            ),
-          );
-        }
-      }
-
-      if (gateway.isEmpty || iface.isEmpty) {
-        try {
-          final info = await routeManager.getPrimaryDefaultRouteInfo();
-          gateway = gateway.isEmpty ? (info['gateway'] ?? '').trim() : gateway;
-          iface = iface.isEmpty ? (info['interfaceName'] ?? '').trim() : iface;
+      final findings = await _troubleshooter.runFullCheck(
+        isWifiSupported: _isWifiSupported,
+        requiresNetworkConfig: _requiresNetworkConfig,
+        supportsRouteChanges: _supportsRouteChanges,
+        preferMostStableServer: preferMostStableServer,
+        readNetworkValues: () => (
+          gateway: gatewayCtrl.text,
+          iface: ifaceCtrl.text,
+        ),
+        applyNetworkValues: (gateway, iface) {
           if (gateway.isNotEmpty) gatewayCtrl.text = gateway;
           if (iface.isNotEmpty) ifaceCtrl.text = iface;
-        } catch (_) {}
-      }
-
-      String? safeGateway;
-      String? safeIface;
-      if (gateway.isEmpty || iface.isEmpty) {
-        if (_requiresNetworkConfig) {
-          log(
-            l10n.logMissingGatewayInterface,
-            isError: true,
-          );
-          findings.add(l10n.findingMissingGatewayInterface);
-        }
-      } else {
-        try {
-          safeGateway = InputSanitizer.sanitizeIpv4(
-            gateway,
-            fieldName: l10n.gateway,
-          );
-        } on ArgumentError catch (e) {
-          log(
-            l10n.logInvalidConfiguration(l10n.gateway, '$e'),
-            isError: true,
-          );
-          findings.add(l10n.findingInvalidConfiguration(l10n.gateway));
-        }
-        try {
-          safeIface = InputSanitizer.sanitizeInterfaceName(
-            iface,
-            fieldName: l10n.networkInterface,
-          );
-        } on ArgumentError catch (e) {
-          log(
-            l10n.logInvalidConfiguration(l10n.networkInterface, '$e'),
-            isError: true,
-          );
-          findings.add(l10n.findingInvalidConfiguration(l10n.networkInterface));
-        }
-        if (safeGateway != null && safeIface != null) {
-          log(l10n.logBaseConfigReady(safeGateway, safeIface));
-        }
-      }
-
-      if (preferMostStableServer &&
-          wifiInfo != null &&
-          wifiInfo.ssid.trim().isNotEmpty) {
-        await diagnoseBestServerPreset(updateGuidance: false);
-      }
-
-      final rawHost = rdpHostCtrl.text.trim();
-      final resolvedPort = parsePort();
-
-      List<String>? routeSubnets;
-      if (_supportsRouteChanges &&
-          safeGateway != null &&
-          safeIface != null &&
-          rawHost.isNotEmpty) {
-        try {
-          final autoCidrs = await workflowService.hostCidrResolver(rawHost);
-          if (autoCidrs.isNotEmpty) {
-            routeSubnets = InputSanitizer.sanitizeSubnets(
-              autoCidrs,
-              fieldName: l10n.hospitalSubnets,
-              allowEmpty: true,
-            );
-          }
-        } on ArgumentError catch (e) {
-          log(
-            l10n.logInvalidConfiguration(l10n.hospitalSubnets, '$e'),
-            isError: true,
-          );
-          findings.add(
-            l10n.findingInvalidConfiguration(l10n.hospitalSubnets),
-          );
-        } catch (_) {
-          // Sin resolución DNS no se pueden verificar rutas automáticas.
-        }
-      }
-
-      final available = await rdpLauncher.isRdpClientAvailable();
-      log(
-        available ? l10n.logRdpClientAvailable : l10n.logRdpClientUnavailable,
-        isError: !available,
+        },
+        readRdpHost: () => rdpHostCtrl.text,
+        resolvePort: parsePort,
+        syncWifiInfo: () => syncCurrentWifiInfo(silent: true),
+        selectBestServer: () => diagnoseBestServerPreset(updateGuidance: false),
+        resolveHostCidrs: (host) => workflowService.hostCidrResolver(host),
+        measureTcp: measureTcpPortWithRetry,
+        describeAdaptiveProfile: (tcp) => friendlyRdpProfile(
+          selectAdaptiveRdpProfile(tcp),
+        ),
       );
-      if (!available) {
-        findings.add(l10n.findingRdpClientUnavailable);
-      }
-
-      if (_supportsRouteChanges &&
-          routeSubnets != null &&
-          safeGateway != null &&
-          safeIface != null) {
-        final missingRoutes = await routeManager.verifyRoutes(
-          hospitalSubnets: routeSubnets,
-          gateway: safeGateway,
-          interfaceName: safeIface,
-        );
-        if (missingRoutes.isEmpty) {
-          log(l10n.logRoutesPresent);
-        } else {
-          final routes = missingRoutes.join(', ');
-          log(
-            l10n.logRoutesMissing(routes),
-            isError: true,
-          );
-          findings.add(l10n.findingRoutesMissing(routes));
-        }
-      }
-
-      String? resolvedHost;
-      if (rawHost.isEmpty) {
-        log(l10n.logMissingRdpHost, isError: true);
-        findings.add(l10n.findingMissingRdpHost);
-      } else {
-        try {
-          resolvedHost = InputSanitizer.sanitizeHostname(
-            rawHost,
-            fieldName: l10n.rdpServer,
-          );
-        } on ArgumentError catch (e) {
-          log(
-            l10n.logInvalidConfiguration(l10n.rdpServer, '$e'),
-            isError: true,
-          );
-          findings.add(l10n.findingInvalidConfiguration(l10n.rdpServer));
-        }
-      }
-
-      if (resolvedHost != null) {
-        final ping = await networkDiagnostics.ping(resolvedHost);
-        if (ping != null) {
-          log(l10n.logIcmpResult(resolvedHost, ping));
-        } else if (networkDiagnostics.lastProbeError != null) {
-          log(
-            l10n.logPingFailed(
-              resolvedHost,
-              networkDiagnostics.lastProbeError!,
-            ),
-            isError: true,
-          );
-        } else {
-          log(
-            l10n.logIcmpUnreachable(resolvedHost),
-            isError: true,
-          );
-        }
-        final tcp = await measureTcpPortWithRetry(resolvedHost, resolvedPort);
-        if (tcp != null) {
-          final suggestedProfile = friendlyRdpProfile(
-            selectAdaptiveRdpProfile(tcp),
-          );
-          log(
-            l10n.logTcpOpen(
-              resolvedPort,
-              resolvedHost,
-              tcp,
-              suggestedProfile,
-            ),
-          );
-        } else {
-          final probeError = networkDiagnostics.lastProbeError;
-          log(
-            '${l10n.logTcpFailed(resolvedPort, resolvedHost)}'
-            '${probeError == null ? '' : ' ${l10n.logCauseLabel(probeError)}'}',
-            isError: true,
-          );
-          findings.add(l10n.findingRdpDidNotRespond(resolvedPort));
-        }
-      }
 
       log(l10n.logTroubleshooterDone);
       if (findings.isEmpty) {

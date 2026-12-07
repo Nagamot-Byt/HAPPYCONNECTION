@@ -1,3 +1,4 @@
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:medlink_connect/features/rdp_session/keyboard_mapping.dart';
 
@@ -28,6 +29,30 @@ void main() {
     test('devuelve null para teclas sin equivalente RDP', () {
       expect(scancodeForHidUsage(0x00), isNull);
       expect(scancodeForHidUsage(0x6F), isNull); // brillo
+    });
+  });
+
+  group('scancodeForLogicalKey & printableScancodeForLogicalKey', () {
+    test('mapea teclas de control, flechas, modificadores y F1-F12', () {
+      expect(scancodeForLogicalKey(LogicalKeyboardKey.enter),
+          (code: 0x1C, extended: false));
+      expect(scancodeForLogicalKey(LogicalKeyboardKey.numpadEnter),
+          (code: 0x1C, extended: true));
+      expect(scancodeForLogicalKey(LogicalKeyboardKey.arrowUp),
+          (code: 0x48, extended: true));
+      expect(scancodeForLogicalKey(LogicalKeyboardKey.controlRight),
+          (code: 0x1D, extended: true));
+      expect(scancodeForLogicalKey(LogicalKeyboardKey.f11),
+          (code: 0x57, extended: false));
+      expect(scancodeForLogicalKey(LogicalKeyboardKey.keyA), isNull);
+    });
+
+    test('mapea teclas imprimibles US de respaldo', () {
+      expect(printableScancodeForLogicalKey(LogicalKeyboardKey.keyC),
+          (code: 0x2E, extended: false));
+      expect(printableScancodeForLogicalKey(LogicalKeyboardKey.slash),
+          (code: 0x35, extended: false));
+      expect(printableScancodeForLogicalKey(LogicalKeyboardKey.escape), isNull);
     });
   });
 }

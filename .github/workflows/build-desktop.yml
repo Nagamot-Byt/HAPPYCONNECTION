@@ -3,7 +3,7 @@ name: Desktop Build & Release
 on:
   workflow_dispatch:
   push:
-    branches: [ master, main, 'build/**', 'feat/**', 'fix/**' ]
+    branches: [ 'build/**' ]
     tags:
       - 'v*'
 
@@ -11,6 +11,30 @@ permissions:
   contents: write
 
 jobs:
+  quality-gate:
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.27.4'
+          channel: 'stable'
+
+      - name: Flutter dependencies
+        run: flutter pub get
+
+      - name: Format check
+        run: dart format --output=none --set-exit-if-changed lib test integration_test
+
+      - name: Analyze
+        run: flutter analyze lib test integration_test
+
+      - name: Test
+        run: flutter test
+
   linux:
     runs-on: ubuntu-latest
 
@@ -36,6 +60,14 @@ jobs:
 
       - name: Native engine smoke test
         run: ctest --test-dir build/linux/x64/release --output-on-failure
+
+      - name: Verify Linux package (.deb)
+        run: |
+          DEB_FILE="$(ls dist/Linux/medlink-connect_*_amd64.deb | head -n 1)"
+          dpkg-deb --info "$DEB_FILE"
+          dpkg-deb --contents "$DEB_FILE" | grep -q 'usr/bin/medlink-connect'
+          dpkg-deb --contents "$DEB_FILE" | grep -q 'usr/lib/medlink-connect/medlink_connect'
+          dpkg-deb --contents "$DEB_FILE" | grep -q 'usr/share/applications/medlink-connect.desktop'
 
       - name: Upload Linux artifacts
         uses: actions/upload-artifact@v4
@@ -67,6 +99,21 @@ jobs:
       - name: Build Windows packages
         run: .\scripts\build_windows.bat
         shell: cmd
+
+      - name: Verify Windows artifacts
+        shell: pwsh
+        run: |
+          if (-not (Test-Path 'dist/Windows/MedLinkConnect-Setup.exe')) { throw 'Missing MedLinkConnect-Setup.exe' }
+          if ((Get-Item 'dist/Windows/MedLinkConnect-Setup.exe').Length -lt 1MB) { throw 'Setup.exe unexpectedly small' }
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          $zip = [System.IO.Compression.ZipFile]::OpenRead((Resolve-Path 'dist/Windows/MedLinkConnect_Windows_Portable.zip'))
+          try {
+            $entries = $zip.Entries | ForEach-Object { $_.FullName }
+            if (-not ($entries -contains 'bundle/medlink_connect.exe')) { throw 'Missing bundle/medlink_connect.exe in portable zip' }
+            if (-not ($entries -contains 'bundle/flutter_windows.dll')) { throw 'Missing bundle/flutter_windows.dll in portable zip' }
+          } finally {
+            $zip.Dispose()
+          }
 
       - name: Upload Windows artifacts
         uses: actions/upload-artifact@v4
@@ -145,39 +192,115 @@ jobs:
           flutter-version: '3.27.4'
           channel: 'stable'
 
+      - name: Configure Android release signing (optional secrets)
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          if [ -n "$ANDROID_KEYSTORE_BASE64" ] && [ -n "$ANDROID_KEYSTORE_PASSWORD" ] && [ -n "$ANDROID_KEY_ALIAS" ] && [ -n "$ANDROID_KEY_PASSWORD" ]; then
+            printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > android/medlink-release.jks
+            cat > android/key.properties <<EOF
+          storePassword=$ANDROID_KEYSTORE_PASSWORD
+          keyPassword=$ANDROID_KEY_PASSWORD
+          keyAlias=$ANDROID_KEY_ALIAS
+          storeFile=medlink-release.jks
+          EOF
+            echo "Android release signing configured from repository secrets."
+          else
+            echo "::warning::ANDROID_KEYSTORE_* secrets not configured; APK/AAB will use Gradle debug signing fallback (pilot only)."
+          fi
+
       - name: Flutter dependencies
         run: flutter pub get
 
-      - name: Build release APK
-        run: flutter build apk --release
+      - name: Build release APK and AAB
+        run: |
+          VERSION="$(sed -n 's/^version:[[:space:]]*//p' pubspec.yaml | cut -d+ -f1)"
+          VERSION="${VERSION:-0.1.0}"
+          flutter build apk --release
+          flutter build appbundle --release
+          mkdir -p dist/Android
+          cp build/app/outputs/flutter-apk/app-release.apk "dist/Android/MedLinkConnect_${VERSION}.apk"
+          cp build/app/outputs/bundle/release/app-release.aab "dist/Android/MedLinkConnect_${VERSION}.aab"
+
+      - name: Verify Android APK
+        run: |
+          APK_FILE="$(ls dist/Android/MedLinkConnect_*.apk | head -n 1)"
+          unzip -tq "$APK_FILE"
+          APKSIGNER="$(find "${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}/build-tools" -name apksigner 2>/dev/null | sort -V | tail -n 1 || true)"
+          if [ -n "$APKSIGNER" ]; then
+            "$APKSIGNER" verify --print-certs "$APK_FILE"
+          fi
+
+      - name: Clean up Android signing material
+        if: always()
+        run: rm -f android/key.properties android/medlink-release.jks
 
       - name: Upload Android artifact
         uses: actions/upload-artifact@v4
         with:
           name: medlink-android
-          path: build/app/outputs/flutter-apk/app-release.apk
+          path: |
+            dist/Android/MedLinkConnect_*.apk
+            dist/Android/MedLinkConnect_*.aab
           if-no-files-found: error
 
   release:
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [ linux, windows, macos, android ]
+    needs: [ quality-gate, linux, windows, macos, android ]
     runs-on: ubuntu-latest
 
     steps:
+      - uses: actions/checkout@v4
+
       - name: Download artifacts
         uses: actions/download-artifact@v4
         with:
           path: release
           merge-multiple: true
 
-      - name: Generate SHA256 checksums
+      - name: Prepare checksums and release notes
         run: |
-          cd release
-          sha256sum * > SHA256SUMS.txt
+          rm -f release/SHA256SUMS-macOS.txt
+          (
+            cd release
+            find . -maxdepth 1 -type f ! -name 'SHA256SUMS.txt' -printf '%f\n' | LC_ALL=C sort | xargs sha256sum > SHA256SUMS.txt
+          )
+          python3 - "${GITHUB_REF_NAME}" "${{ runner.temp }}/release_notes.md" <<'PY'
+          import pathlib, re, sys
+
+          tag = sys.argv[1]
+          out_path = pathlib.Path(sys.argv[2])
+          version = tag[1:] if tag.startswith("v") else tag
+          changelog = pathlib.Path("CHANGELOG.md").read_text(encoding="utf-8")
+
+          pattern = re.compile(
+              rf"^## \[{re.escape(version)}\][^\n]*\n(.*?)(?=^## \[|\Z)",
+              re.MULTILINE | re.DOTALL,
+          )
+          m = pattern.search(changelog)
+          parts = []
+          if m:
+              body = m.group(1).strip()
+              parts.append(f"## Cambios en {tag}\n\n{body}")
+          else:
+              parts.append(f"Release {tag} de MedLink Connect.")
+
+          parts.append(
+              "## Verificación de integridad\n\n"
+              "```bash\n"
+              "sha256sum -c SHA256SUMS.txt\n"
+              "```"
+          )
+          out_path.write_text("\n\n".join(parts) + "\n", encoding="utf-8")
+          PY
 
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           files: release/**
+          body_path: ${{ runner.temp }}/release_notes.md
           generate_release_notes: true
           fail_on_unmatched_files: true

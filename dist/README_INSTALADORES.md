@@ -1,6 +1,6 @@
-# MedLink Connect — instaladores de escritorio
+# MedLink Connect — instaladores de escritorio y móvil
 
-Versión `0.1.0`.
+Versión actual: `0.2.0` (definida en `pubspec.yaml`).
 
 Cada plataforma tiene su propia carpeta con un instalador de un solo clic y un
 README específico.
@@ -10,7 +10,7 @@ README específico.
 | Archivo | Uso |
 | --- | --- |
 | `MedLinkConnect_Linux_x64.run` | Instalador de un solo clic. Doble clic, sin `sudo`. |
-| `medlink-connect_0.1.0_amd64.deb` | Instalación para Debian/Ubuntu: `sudo apt install ./medlink-connect_*_amd64.deb`. |
+| `medlink-connect_<version>_amd64.deb` | Instalación para Debian/Ubuntu: `sudo apt install ./medlink-connect_*_amd64.deb`. |
 | `MedLinkConnect_Linux_x64.tar.gz` | Versión portable: extraer y ejecutar `instalar_medlink_connect.sh`. |
 | `README_LINUX.txt` | Instrucciones y solución de problemas. |
 
@@ -95,9 +95,23 @@ En macOS: `shasum -a 256 -c SHA256SUMS.txt`.
 - Android: `./scripts/build_android.sh` (o `scripts\build_android.bat` en Windows).
 - iOS: `./scripts/build_ios.sh` en macOS con Flutter y Xcode.
 
-El workflow `.github/workflows/build-desktop.yml` compila Linux, Windows y macOS
-DMG en CI (y publica los releases con `SHA256SUMS.txt` en tags `v*`).
-El workflow `.github/workflows/flutter_ci.yml` valida pruebas, análisis y compila
-Linux + APK Android.
+El workflow `.github/workflows/build-desktop.yml` ejecuta un `quality-gate`
+(`dart format`, `flutter analyze`, `flutter test`), compila Linux, Windows,
+macOS DMG y Android (APK + AAB) en ramas `build/**`, ejecución manual o tags
+`v*`, y en tags `v*` publica el Release con notas extraídas de `CHANGELOG.md`
+y `SHA256SUMS.txt`.
+
+Para firmar el APK/AAB de Android en CI con la clave definitiva de producción
+(en lugar del fallback de debug para piloto), define en GitHub Settings >
+Secrets and variables > Actions:
+
+- `ANDROID_KEYSTORE_BASE64`: contenido de `medlink-release.jks` codificado en
+  base64 (`base64 -w 0 android/medlink-release.jks`).
+- `ANDROID_KEYSTORE_PASSWORD`: contraseña del keystore.
+- `ANDROID_KEY_ALIAS`: alias de la llave (por ejemplo `medlink-release`).
+- `ANDROID_KEY_PASSWORD`: contraseña de la llave.
+
+El workflow `.github/workflows/flutter_ci.yml` valida formato, análisis,
+pruebas unitarias/integración y compila Linux + APK Android en pushes y PRs.
 El workflow `.github/workflows/build-apple.yml` permite compilar macOS y validar
 el Simulador iOS de forma manual (`workflow_dispatch`).

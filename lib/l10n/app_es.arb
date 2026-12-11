@@ -764,6 +764,14 @@
       }
     }
   },
+  "logWorkflowDnsEmpty": "El DNS no devolvió direcciones para {host}. Se continuará con la prueba de alcance.",
+  "@logWorkflowDnsEmpty": {
+    "placeholders": {
+      "host": {
+        "type": "String"
+      }
+    }
+  },
   "logCauseLabel": "Causa: {error}.",
   "@logCauseLabel": {
     "placeholders": {

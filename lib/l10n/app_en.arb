@@ -351,6 +351,14 @@
       }
     }
   },
+  "logWorkflowDnsEmpty": "DNS returned no addresses for {host}. The reachability test will continue.",
+  "@logWorkflowDnsEmpty": {
+    "placeholders": {
+      "host": {
+        "type": "String"
+      }
+    }
+  },
   "logCauseLabel": "Cause: {error}.",
   "@logCauseLabel": {
     "placeholders": {

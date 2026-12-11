@@ -94,6 +94,11 @@ class _RdpSessionScreenState extends State<RdpSessionScreen> {
 
   bool _manualDisconnect = false;
   bool _replacingConnection = false;
+
+  /// Native session whose events belong to this screen. A replacement swaps
+  /// it so events from the previous engine are ignored instead of racing the
+  /// new handshake.
+  int? _liveSessionId;
   bool _fullscreen = false;
   int _reconnectAttempts = 0;
   Timer? _retryTimer;
@@ -145,6 +150,7 @@ class _RdpSessionScreenState extends State<RdpSessionScreen> {
 
   void _handleEvent(RdpSessionEvent event) {
     if (!mounted) return;
+    if (event.sessionId != _liveSessionId) return;
     if (event.state == RdpSessionState.disconnected && _replacingConnection) {
       // Replacing a live engine (resize or manual reconnect) stops the old
       // worker first, which posts a stale disconnected event before the new
@@ -327,6 +333,7 @@ class _RdpSessionScreenState extends State<RdpSessionScreen> {
       }
       setState(() {
         _handle = handle;
+        _liveSessionId = handle.sessionId;
         _sessionCreationFailed = false;
       });
       return handle;
@@ -374,7 +381,8 @@ class _RdpSessionScreenState extends State<RdpSessionScreen> {
     final target = _targetDesktopSize();
     _password = _passwordController.text;
     _manualDisconnect = false;
-    _replacingConnection = _state == RdpSessionState.connected;
+    final replacingLiveConnection = _state == RdpSessionState.connected;
+    _replacingConnection = replacingLiveConnection;
     setState(() {
       _busy = true;
       _state = RdpSessionState.connecting;
@@ -384,6 +392,21 @@ class _RdpSessionScreenState extends State<RdpSessionScreen> {
     });
 
     try {
+      if (replacingLiveConnection) {
+        // Retire the old engine and create a fresh native session, so its
+        // late `disconnected` event carries a different session id.
+        final previous = _handle;
+        _handle = null;
+        _liveSessionId = null;
+        _creating = null;
+        if (previous != null) {
+          try {
+            await _session.destroySession(sessionId: previous.sessionId);
+          } catch (_) {
+            // The old engine may already be gone; a new one is created below.
+          }
+        }
+      }
       final handle = await _ensureSession();
       if (handle == null) {
         throw StateError('No se pudo crear la sesión RDP embebida.');

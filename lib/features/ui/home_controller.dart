@@ -1003,10 +1003,18 @@ class HomeController extends ChangeNotifier {
     if (_busy) {
       final pendingConnect = _activeConnectCompleter;
       if (!waitForConnect || pendingConnect == null) return;
-      await pendingConnect.future.timeout(
-        const Duration(seconds: 5),
-        onTimeout: () {},
-      );
+      // Wait for the in-flight connect so route cleanup cannot be skipped.
+      // If it exceeds the grace period, cancel it and give its finally block
+      // a chance to finish before returning.
+      try {
+        await pendingConnect.future.timeout(const Duration(seconds: 30));
+      } on TimeoutException {
+        _connectionAttempt?.cancel();
+        await pendingConnect.future.timeout(
+          const Duration(seconds: 5),
+          onTimeout: () {},
+        );
+      }
       if (_busy) return;
     }
     clearGuidance();

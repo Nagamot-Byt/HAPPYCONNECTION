@@ -1814,6 +1814,20 @@ Address:	10.10.0.1#53
       ['10.20.30.40/32', '10.20.30.41/32'],
     );
     expect(parseNslookupCidrs(nxdomainOutput, '10.10.0.1'), isEmpty);
+    // Answers without a "Name:" header still yield the addresses, never the
+    // resolver itself.
+    expect(
+      parseNslookupCidrs(
+        'Address: 10.10.0.1#53\nAddress: 10.20.30.40\n',
+        '10.10.0.1',
+      ),
+      ['10.20.30.40/32'],
+    );
+    // BIND (Linux/macOS) and Windows share these flags.
+    expect(
+      nslookupArgs('serv.hospital', '10.10.0.1'),
+      ['-timeout=2', '-retry=1', 'serv.hospital', '10.10.0.1'],
+    );
   });
 
   test(
@@ -1884,6 +1898,59 @@ Address:	10.10.0.1#53
     expect(states.last.step, ConnectionStep.done);
     verify(() => mockRdpLauncher.launchRdp(
           host: '10.50.60.70',
+          port: 3389,
+          username: null,
+          domain: null,
+          profile: 'adaptive',
+          measuredLatencyMs: 25,
+        )).called(1);
+  });
+
+  test('tries the next gateway-resolved IP when the first one refuses TCP',
+      () async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.linux;
+    addTearDown(() => debugDefaultTargetPlatformOverride = null);
+    workflowService.hostCidrResolver = (_) async => const [];
+    workflowService.gatewayDnsResolver =
+        (host, gateway) async => const ['10.50.60.70/32', '10.50.60.71/32'];
+
+    when(() => mockRouteManager.verifyRoutes(
+          hospitalSubnets: ['10.50.60.70/32', '10.50.60.71/32'],
+          gateway: '192.168.1.1',
+          interfaceName: 'wlan0',
+        )).thenAnswer((_) async => const <String>[]);
+    when(() => mockRouteManager.enableSplitTunnel(
+          hospitalSubnets: ['10.50.60.70/32', '10.50.60.71/32'],
+          gateway: '192.168.1.1',
+          interfaceName: 'wlan0',
+        )).thenAnswer((_) async => 'Routes added');
+    when(() => mockNetworkDiagnostics.ping('10.50.60.70'))
+        .thenAnswer((_) async => 20);
+    when(() => mockNetworkDiagnostics.checkTcpPort('10.50.60.70', 3389))
+        .thenAnswer((_) async => null);
+    when(() => mockNetworkDiagnostics.lastProbeError)
+        .thenReturn('conexión rechazada');
+    _stubSuccessfulRdp(
+      mockNetworkDiagnostics,
+      mockRdpLauncher,
+      host: '10.50.60.71',
+    );
+
+    final states = await workflowService
+        .connect(
+          host: 'hospital.internal.invalid',
+          user: '',
+          domain: '',
+          selectedWifi: '',
+          gateway: '192.168.1.1',
+          iface: 'wlan0',
+          resolvedPort: 3389,
+        )
+        .toList();
+
+    expect(states.last.step, ConnectionStep.done);
+    verify(() => mockRdpLauncher.launchRdp(
+          host: '10.50.60.71',
           port: 3389,
           username: null,
           domain: null,

@@ -114,8 +114,32 @@ List<String> parseNslookupCidrs(String stdout, String dnsServer) {
       seen.add('$value/32');
     }
   }
+  if (seen.isEmpty) {
+    // Some resolvers/localizations omit the "Name:" answer header. Fall back
+    // to scanning the whole output, still skipping the DNS server itself and
+    // the "#53" port suffix used by the server header line.
+    for (final raw in stdout.split(RegExp(r'\r?\n'))) {
+      final line = raw.trim();
+      if (line.contains('#53')) continue;
+      for (final match in ipv4.allMatches(line)) {
+        final value = match.group(0)!;
+        if (value == dnsServer) continue;
+        try {
+          InputSanitizer.sanitizeIpv4(value);
+        } on ArgumentError {
+          continue;
+        }
+        seen.add('$value/32');
+      }
+    }
+  }
   return seen.toList(growable: false);
 }
+
+/// Arguments for `nslookup` on both BIND (Linux/macOS) and Windows, which
+/// share the `-timeout` / `-retry` flags.
+List<String> nslookupArgs(String target, String server) =>
+    <String>['-timeout=2', '-retry=1', target, server];
 
 /// Resolves [host] through the hospital gateway's DNS server.
 ///
@@ -129,10 +153,9 @@ Future<List<String>> resolveHostCidrsViaGateway(
   final server = gateway.trim();
   if (target.isEmpty || server.isEmpty) return const [];
 
-  final args = <String>['-timeout=2', '-retry=1', target, server];
   try {
-    final result =
-        await Process.run('nslookup', args).timeout(const Duration(seconds: 5));
+    final result = await Process.run('nslookup', nslookupArgs(target, server))
+        .timeout(const Duration(seconds: 5));
     if (result.exitCode != 0) return const [];
     return parseNslookupCidrs('${result.stdout}', server);
   } catch (_) {
@@ -186,7 +209,7 @@ class ConnectionWorkflowService {
   Future<List<String>> _resolveHostSubnets(
     String host, {
     String? gateway,
-    Map<String, String>? gatewayFallbackIps,
+    Map<String, List<String>>? gatewayFallbackIps,
   }) async {
     final target = host.trim();
     try {
@@ -206,9 +229,12 @@ class ConnectionWorkflowService {
     try {
       final resolved = await gatewayDnsResolver(target, server);
       if (resolved.isNotEmpty && gatewayFallbackIps != null) {
-        final firstIp = resolved.first.split('/').first.trim();
-        if (firstIp.isNotEmpty) {
-          gatewayFallbackIps[target] = firstIp;
+        final ips = resolved
+            .map((cidr) => cidr.split('/').first.trim())
+            .where((ip) => ip.isNotEmpty);
+        final known = gatewayFallbackIps.putIfAbsent(target, () => <String>[]);
+        for (final ip in ips) {
+          if (!known.contains(ip)) known.add(ip);
         }
       }
       return resolved;
@@ -466,7 +492,7 @@ class ConnectionWorkflowService {
         addHost(effectiveHost);
       }
 
-      final gatewayResolvedIps = <String, String>{};
+      final gatewayResolvedIps = <String, List<String>>{};
       var effectiveSubnets = sanitizedSubnets;
       if (effectiveSubnets.isEmpty &&
           _requiresNetworkConfig &&
@@ -804,55 +830,78 @@ class ConnectionWorkflowService {
       } catch (e) {
         dnsWarning = _t.logWorkflowDnsError(sanitizedHost, '$e');
       }
+      // Prefer the system resolver, then the IPs the gateway DNS returned for
+      // this name. Trying each address keeps a multi-homed server reachable
+      // when the first A record is down.
+      final probeHosts = <String>[sanitizedHost];
       if (!dnsResolved) {
-        final fallbackIp = gatewayResolvedIps[sanitizedHost];
-        if (fallbackIp != null) {
+        final fallbackIps =
+            gatewayResolvedIps[sanitizedHost] ?? const <String>[];
+        if (fallbackIps.isNotEmpty) {
+          probeHosts
+            ..clear()
+            ..addAll(fallbackIps.take(3));
           yield WorkflowState(
             step: ConnectionStep.preLaunch,
-            logMessage: _t.logWorkflowDnsResolved(sanitizedHost, fallbackIp),
+            logMessage: _t.logWorkflowDnsResolved(
+              sanitizedHost,
+              probeHosts.first,
+            ),
           );
-          sanitizedHost = fallbackIp;
-        } else if (dnsWarning != null) {
+        } else {
           yield WorkflowState(
             step: ConnectionStep.preLaunch,
-            logMessage: dnsWarning,
+            logMessage: dnsWarning ?? _t.logWorkflowDnsEmpty(sanitizedHost),
             isError: true,
           );
         }
       }
 
-      final hostPing = await guard(
-        networkDiagnostics.ping(sanitizedHost),
-        timeout: const Duration(seconds: 15),
-      );
-      if (hostPing != null) {
+      String? reachableHost;
+      int? tcpConnectTime;
+      String? probeCause;
+      for (final candidate in probeHosts) {
+        final hostPing = await guard(
+          networkDiagnostics.ping(candidate),
+          timeout: const Duration(seconds: 15),
+        );
+        if (hostPing != null) {
+          yield WorkflowState(
+              step: ConnectionStep.preLaunch,
+              logMessage: _t.logWorkflowIcmpOk(candidate, hostPing));
+        } else {
+          probeCause = networkDiagnostics.lastProbeError ?? probeCause;
+          yield WorkflowState(
+            step: ConnectionStep.preLaunch,
+            logMessage: '${_t.logWorkflowIcmpFailed}'
+                '${probeCause == null ? '' : ' ${_t.logCauseLabel(probeCause)}'}',
+            isError: true,
+          );
+        }
+
+        final candidateLatency = await guard(
+          networkDiagnostics.checkTcpPort(candidate, sanitizedPort),
+          timeout: const Duration(seconds: 15),
+        );
+        if (candidateLatency == null) {
+          probeCause = networkDiagnostics.lastProbeError ?? probeCause;
+          continue;
+        }
         yield WorkflowState(
             step: ConnectionStep.preLaunch,
-            logMessage: _t.logWorkflowIcmpOk(sanitizedHost, hostPing));
-      } else {
-        final probeError = networkDiagnostics.lastProbeError;
-        yield WorkflowState(
-          step: ConnectionStep.preLaunch,
-          logMessage: '${_t.logWorkflowIcmpFailed}'
-              '${probeError == null ? '' : ' ${_t.logCauseLabel(probeError)}'}',
-          isError: true,
-        );
+            logMessage: _t.logWorkflowTcpOpen(sanitizedPort, candidateLatency));
+        reachableHost = candidate;
+        tcpConnectTime = candidateLatency;
+        break;
       }
 
-      final tcpConnectTime = await guard(
-        networkDiagnostics.checkTcpPort(sanitizedHost, sanitizedPort),
-        timeout: const Duration(seconds: 15),
-      );
-      if (tcpConnectTime == null) {
-        final probeError = networkDiagnostics.lastProbeError;
+      if (reachableHost == null) {
         throw RdpTimeoutException(
           '${_t.errorTcpUnreachable(sanitizedPort, sanitizedHost)}'
-          '${probeError == null ? '' : ' ${_t.logCauseLabel(probeError)}'}',
+          '${probeCause == null ? '' : ' ${_t.logCauseLabel(probeCause)}'}',
         );
       }
-      yield WorkflowState(
-          step: ConnectionStep.preLaunch,
-          logMessage: _t.logWorkflowTcpOpen(sanitizedPort, tcpConnectTime));
+      sanitizedHost = reachableHost;
 
       yield WorkflowState(
           step: ConnectionStep.launchRdp, logMessage: _t.logWorkflowStepLaunch);

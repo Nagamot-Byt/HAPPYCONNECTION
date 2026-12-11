@@ -1779,4 +1779,116 @@ void main() {
     expect(states.last.isError, isTrue);
     expect(states.last.logMessage, contains('tiempo máximo'));
   });
+
+  test('parseNslookupCidrs parses Linux and Windows nslookup output', () {
+    const linuxOutput = '''
+Server:		10.10.0.1
+Address:	10.10.0.1#53
+
+Name:	serv_pediatrico.huv.gov.co
+Address: 10.20.30.40
+Name:	serv_pediatrico.huv.gov.co
+Address: 10.20.30.41
+''';
+    const windowsOutput = '''
+Servidor:  dns.huv.gov.co
+Address:  10.10.0.1
+
+Nombre:  serv_pediatrico.huv.gov.co
+Addresses:  10.20.30.40
+          10.20.30.41
+''';
+    const nxdomainOutput = '''
+Server:		10.10.0.1
+Address:	10.10.0.1#53
+
+** server can't find missing.huv.gov.co: NXDOMAIN
+''';
+
+    expect(
+      parseNslookupCidrs(linuxOutput, '10.10.0.1'),
+      ['10.20.30.40/32', '10.20.30.41/32'],
+    );
+    expect(
+      parseNslookupCidrs(windowsOutput, '10.10.0.1'),
+      ['10.20.30.40/32', '10.20.30.41/32'],
+    );
+    expect(parseNslookupCidrs(nxdomainOutput, '10.10.0.1'), isEmpty);
+  });
+
+  test(
+      'auto-select failure with empty host reports RDP error instead of unknown',
+      () async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.linux;
+    addTearDown(() => debugDefaultTargetPlatformOverride = null);
+    workflowService.hostCidrResolver = (_) async => const [];
+    workflowService.gatewayDnsResolver = (_, __) async => const [];
+
+    final states = await workflowService
+        .connect(
+          host: '',
+          candidateHosts: const ['serv_a.invalid'],
+          user: '',
+          domain: '',
+          selectedWifi: '',
+          gateway: '192.168.1.1',
+          iface: 'wlan0',
+          resolvedPort: 3389,
+          onSelectServer: () async => null,
+        )
+        .toList();
+
+    expect(states.last.step, ConnectionStep.error);
+    expect(states.last.errorType, MedLinkErrorType.rdp);
+  });
+
+  test(
+      'falls back to gateway-resolved IP when system DNS fails at verification',
+      () async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.linux;
+    addTearDown(() => debugDefaultTargetPlatformOverride = null);
+    workflowService.hostCidrResolver = (_) async => const [];
+    workflowService.gatewayDnsResolver = (host, gateway) async =>
+        host == 'hospital.internal.invalid' && gateway == '192.168.1.1'
+            ? const ['10.50.60.70/32']
+            : const [];
+
+    when(() => mockRouteManager.verifyRoutes(
+          hospitalSubnets: ['10.50.60.70/32'],
+          gateway: '192.168.1.1',
+          interfaceName: 'wlan0',
+        )).thenAnswer((_) async => const <String>[]);
+    when(() => mockRouteManager.enableSplitTunnel(
+          hospitalSubnets: ['10.50.60.70/32'],
+          gateway: '192.168.1.1',
+          interfaceName: 'wlan0',
+        )).thenAnswer((_) async => 'Routes added');
+    _stubSuccessfulRdp(
+      mockNetworkDiagnostics,
+      mockRdpLauncher,
+      host: '10.50.60.70',
+    );
+
+    final states = await workflowService
+        .connect(
+          host: 'hospital.internal.invalid',
+          user: '',
+          domain: '',
+          selectedWifi: '',
+          gateway: '192.168.1.1',
+          iface: 'wlan0',
+          resolvedPort: 3389,
+        )
+        .toList();
+
+    expect(states.last.step, ConnectionStep.done);
+    verify(() => mockRdpLauncher.launchRdp(
+          host: '10.50.60.70',
+          port: 3389,
+          username: null,
+          domain: null,
+          profile: 'adaptive',
+          measuredLatencyMs: 25,
+        )).called(1);
+  });
 }

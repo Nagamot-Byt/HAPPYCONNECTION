@@ -671,4 +671,39 @@ void main() {
       isTrue,
     );
   });
+
+  testWidgets(
+      'replacing an active connection ignores stale disconnect and keeps fullscreen',
+      (tester) async {
+    final session = FakeRdpSession(emitConnectedOnConnect: false);
+    await pumpScreen(tester, session);
+
+    await tester.tap(find.text('Conectar'));
+    await tester.pump();
+    session.emit(const RdpSessionEvent(5, RdpSessionState.connecting));
+    session.emit(const RdpSessionEvent(5, RdpSessionState.connected));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byTooltip('Pantalla completa'));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('rdp-fullscreen-bar')), findsOneWidget);
+
+    // Reconnect while connected (same flow as viewport resize or toolbar refresh).
+    await tester.tap(find.byTooltip('Reconectar'));
+    await tester.pump();
+    expect(session.connectCount, 2);
+
+    // Native Stop() emits a stale disconnected before the new connecting event.
+    session.emit(const RdpSessionEvent(5, RdpSessionState.disconnected));
+    await tester.pump();
+    session.emit(const RdpSessionEvent(5, RdpSessionState.connecting));
+    await tester.pump();
+    session.emit(const RdpSessionEvent(5, RdpSessionState.connected));
+    await tester.pumpAndSettle();
+
+    // No extra auto-reconnect timer was triggered, and fullscreen stays active.
+    await tester.pump(const Duration(seconds: 2));
+    expect(session.connectCount, 2);
+    expect(find.byKey(const ValueKey('rdp-fullscreen-bar')), findsOneWidget);
+  });
 }

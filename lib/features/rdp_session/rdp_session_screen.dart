@@ -93,6 +93,7 @@ class _RdpSessionScreenState extends State<RdpSessionScreen> {
   String _password = '';
 
   bool _manualDisconnect = false;
+  bool _replacingConnection = false;
   bool _fullscreen = false;
   int _reconnectAttempts = 0;
   Timer? _retryTimer;
@@ -144,6 +145,18 @@ class _RdpSessionScreenState extends State<RdpSessionScreen> {
 
   void _handleEvent(RdpSessionEvent event) {
     if (!mounted) return;
+    if (event.state == RdpSessionState.disconnected && _replacingConnection) {
+      // Replacing a live engine (resize or manual reconnect) stops the old
+      // worker first, which posts a stale disconnected event before the new
+      // handshake starts. Ignore it so we do not burn retry attempts or exit
+      // fullscreen.
+      _replacingConnection = false;
+      return;
+    }
+    if (event.state != RdpSessionState.disconnected) {
+      _replacingConnection = false;
+    }
+
     setState(() {
       _state = event.state;
       _message = event.message;
@@ -167,7 +180,7 @@ class _RdpSessionScreenState extends State<RdpSessionScreen> {
     }
     if (event.state != RdpSessionState.connected) {
       _stopClipboardSync();
-      if (_fullscreen) {
+      if (_fullscreen && event.state != RdpSessionState.connecting) {
         _setFullscreen(false);
       }
     }
@@ -361,6 +374,7 @@ class _RdpSessionScreenState extends State<RdpSessionScreen> {
     final target = _targetDesktopSize();
     _password = _passwordController.text;
     _manualDisconnect = false;
+    _replacingConnection = _state == RdpSessionState.connected;
     setState(() {
       _busy = true;
       _state = RdpSessionState.connecting;
@@ -384,7 +398,11 @@ class _RdpSessionScreenState extends State<RdpSessionScreen> {
         height: _desktopHeight,
       );
     } catch (error) {
+      _replacingConnection = false;
       if (!mounted) return;
+      if (_fullscreen) {
+        _setFullscreen(false);
+      }
       setState(() {
         _state = RdpSessionState.failed;
         _message = '$error';
@@ -471,6 +489,7 @@ class _RdpSessionScreenState extends State<RdpSessionScreen> {
 
   Future<void> _disconnect() async {
     _manualDisconnect = true;
+    _replacingConnection = false;
     _stopClipboardSync();
     _retryTimer?.cancel();
     if (_fullscreen) {

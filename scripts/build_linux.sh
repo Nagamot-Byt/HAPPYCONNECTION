@@ -143,8 +143,48 @@ log "Preparando paquete portable"
 rm -rf "$STAGE_DIR"
 mkdir -p "$STAGE_DIR/bundle" "$DIST_DIR"
 cp -a "$BUNDLE_SRC/." "$STAGE_DIR/bundle/"
+# A release bundle must ship the AOT libapp.so only. A stale kernel_blob.bin
+# (for example left behind by a previous debug/integration run) inflates the
+# package by ~2x and leaks the Dart kernel, so never ship it.
+rm -f "$STAGE_DIR/bundle/data/flutter_assets/kernel_blob.bin"
+[ -f "$STAGE_DIR/bundle/lib/libapp.so" ] || fail "El bundle release no contiene libapp.so (AOT)."
 cp "$ROOT_DIR/dist/Linux/instalar_medlink_connect.sh" "$STAGE_DIR/"
 cp "$ROOT_DIR/dist/Linux/README_LINUX.txt" "$STAGE_DIR/"
+# Bundle FreeRDP inside the package so it does not depend on system
+# libraries or on an externally installed RDP client (Remmina/xfreerdp).
+# The binary already has RUNPATH $ORIGIN/lib (linux/CMakeLists.txt).
+EMBEDDED_RDP_BUNDLED=0
+if ldd "$BUNDLE_SRC/$BIN_NAME" 2>/dev/null | grep -qE 'libfreerdp3|libfreerdp-client3' || [ "${FREERDP_AVAILABLE:-0}" = "1" ]; then
+  mkdir -p "$STAGE_DIR/bundle/lib"
+  for _lib in libfreerdp3.so.3 libfreerdp-client3.so.3 libwinpr3.so.3; do
+    _src=""
+    for _cand in ${FREERDP_STAGE:+"$FREERDP_STAGE/sysroot/usr/lib/x86_64-linux-gnu/$_lib"} ${FREERDP_STAGE:+"$FREERDP_STAGE/sysroot/usr/lib/aarch64-linux-gnu/$_lib"} "/usr/lib/x86_64-linux-gnu/$_lib" "/usr/lib/aarch64-linux-gnu/$_lib" "/lib/x86_64-linux-gnu/$_lib"; do
+      if [ -n "$_cand" ] && [ -e "$_cand" ]; then _src="$(readlink -f "$_cand" 2>/dev/null || echo "$_cand")"; break; fi
+    done
+    if [ -z "$_src" ]; then
+      _src="$(ldd "$BUNDLE_SRC/$BIN_NAME" 2>/dev/null | awk -v l="$_lib" '$1==l {print $3; exit}')"
+    fi
+    if [ -n "$_src" ] && [ -f "$_src" ]; then
+      cp -f "$_src" "$STAGE_DIR/bundle/lib/$_lib"
+    else
+      fail "No se encontro $_lib para embeber en el paquete RDP integrado"
+    fi
+  done
+  # Bundle any nested freerdp/winpr channel plugin deps present on the build host.
+  for _libdir in ${FREERDP_STAGE:+"$FREERDP_STAGE/sysroot/usr/lib/x86_64-linux-gnu/freerdp3"} /usr/lib/x86_64-linux-gnu/freerdp3 /usr/lib/aarch64-linux-gnu/freerdp3; do
+    if [ -n "$_libdir" ] && [ -d "$_libdir" ]; then
+      mkdir -p "$STAGE_DIR/bundle/lib/freerdp3"
+      cp -aL "$_libdir"/. "$STAGE_DIR/bundle/lib/freerdp3/" 2>/dev/null || true
+    fi
+  done
+  EMBEDDED_RDP_BUNDLED=1
+  # FreeRDP is inside the bundle, so the package must not depend on the
+  # system FreeRDP client. Its shared objects still need these runtime
+  # libraries, and none of them is guaranteed by the GTK/libsecret line.
+  # Alternatives cover the Ubuntu 24.04 time_t (t64) rename.
+  EMBEDDED_RDP_DEPS=", libgnutls30t64 | libgnutls30, libfuse3-3, libavahi-client3, libasound2t64 | libasound2, libopus0, libkrb5-3, libxkbfile1, libpixman-1-0, libssl3t64 | libssl3"
+  log "FreeRDP embebido en el paquete: bundle/lib/libfreerdp3.so.3, libfreerdp-client3.so.3, libwinpr3.so.3"
+fi
 if [ -f "$ICON_SRC" ]; then
   cp "$ICON_SRC" "$STAGE_DIR/bundle/medlink_connect.png"
 fi
@@ -250,7 +290,7 @@ Architecture: $DEB_ARCH
 Installed-Size: $INSTALLED_SIZE
 Maintainer: MedLink Health Technology <soporte@medlink.local>
 Depends: libgtk-3-0t64 | libgtk-3-0, libsecret-1-0, xdg-utils, iproute2, iputils-ping$EMBEDDED_RDP_DEPS
-Recommends: remmina | freerdp3-x11, network-manager, pkexec | policykit-1, sudo
+Recommends: network-manager, pkexec | policykit-1, sudo
 Description: Acceso guiado a escritorios remotos hospitalarios.
  Facilita la conexión Wi-Fi, el túnel dividido por rutas y el
  lanzamiento del cliente RDP.

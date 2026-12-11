@@ -90,6 +90,33 @@ Future<List<String>> resolveHostCidrs(String host) async {
   return seen.toList(growable: false);
 }
 
+/// Parses IPv4 `/32` CIDRs from `nslookup` [stdout], ignoring the header lines
+/// before the answer section and ignoring [dnsServer] itself.
+List<String> parseNslookupCidrs(String stdout, String dnsServer) {
+  final ipv4 = RegExp(r'\b(?:\d{1,3}\.){3}\d{1,3}\b');
+  final seen = <String>{};
+  var inAnswer = false;
+  for (final raw in stdout.split(RegExp(r'\r?\n'))) {
+    final line = raw.trim();
+    final lower = line.toLowerCase();
+    if (lower.startsWith('name:') || lower.startsWith('nombre:')) {
+      inAnswer = true;
+    }
+    if (!inAnswer) continue;
+    for (final match in ipv4.allMatches(line)) {
+      final value = match.group(0)!;
+      if (value == dnsServer) continue;
+      try {
+        InputSanitizer.sanitizeIpv4(value);
+      } on ArgumentError {
+        continue;
+      }
+      seen.add('$value/32');
+    }
+  }
+  return seen.toList(growable: false);
+}
+
 /// Resolves [host] through the hospital gateway's DNS server.
 ///
 /// The split tunnel is not installed yet when routes are derived, so the
@@ -102,35 +129,12 @@ Future<List<String>> resolveHostCidrsViaGateway(
   final server = gateway.trim();
   if (target.isEmpty || server.isEmpty) return const [];
 
-  final args = Platform.isWindows
-      ? <String>['-timeout=2', '-retry=1', target, server]
-      : <String>['+timeout=2', '+tries=1', target, server];
+  final args = <String>['-timeout=2', '-retry=1', target, server];
   try {
     final result =
         await Process.run('nslookup', args).timeout(const Duration(seconds: 5));
     if (result.exitCode != 0) return const [];
-    final ipv4 = RegExp(r'\b(?:\d{1,3}\.){3}\d{1,3}\b');
-    final seen = <String>{};
-    var inAnswer = false;
-    for (final raw in '${result.stdout}'.split(RegExp(r'\r?\n'))) {
-      final line = raw.trim();
-      final lower = line.toLowerCase();
-      if (lower.startsWith('name:') || lower.startsWith('nombre:')) {
-        inAnswer = true;
-      }
-      if (!inAnswer) continue;
-      for (final match in ipv4.allMatches(line)) {
-        final value = match.group(0)!;
-        if (value == server) continue;
-        try {
-          InputSanitizer.sanitizeIpv4(value);
-        } on ArgumentError {
-          continue;
-        }
-        seen.add('$value/32');
-      }
-    }
-    return seen.toList(growable: false);
+    return parseNslookupCidrs('${result.stdout}', server);
   } catch (_) {
     return const [];
   }
@@ -182,6 +186,7 @@ class ConnectionWorkflowService {
   Future<List<String>> _resolveHostSubnets(
     String host, {
     String? gateway,
+    Map<String, String>? gatewayFallbackIps,
   }) async {
     final target = host.trim();
     try {
@@ -199,7 +204,14 @@ class ConnectionWorkflowService {
     final server = gateway?.trim() ?? '';
     if (server.isEmpty) return const [];
     try {
-      return await gatewayDnsResolver(target, server);
+      final resolved = await gatewayDnsResolver(target, server);
+      if (resolved.isNotEmpty && gatewayFallbackIps != null) {
+        final firstIp = resolved.first.split('/').first.trim();
+        if (firstIp.isNotEmpty) {
+          gatewayFallbackIps[target] = firstIp;
+        }
+      }
+      return resolved;
     } catch (_) {
       return const [];
     }
@@ -454,6 +466,7 @@ class ConnectionWorkflowService {
         addHost(effectiveHost);
       }
 
+      final gatewayResolvedIps = <String, String>{};
       var effectiveSubnets = sanitizedSubnets;
       if (effectiveSubnets.isEmpty &&
           _requiresNetworkConfig &&
@@ -461,8 +474,11 @@ class ConnectionWorkflowService {
         final resolved = await guard(
           Future.wait(
             hostsToRoute.map(
-              (candidate) =>
-                  _resolveHostSubnets(candidate, gateway: currentGateway),
+              (candidate) => _resolveHostSubnets(
+                candidate,
+                gateway: currentGateway,
+                gatewayFallbackIps: gatewayResolvedIps,
+              ),
             ),
           ),
           timeout: const Duration(seconds: 15),
@@ -654,6 +670,7 @@ class ConnectionWorkflowService {
             _resolveHostSubnets(
               effectiveHost.trim(),
               gateway: currentGateway,
+              gatewayFallbackIps: gatewayResolvedIps,
             ),
             timeout: const Duration(seconds: 15),
           );
@@ -744,7 +761,15 @@ class ConnectionWorkflowService {
         }
       }
 
-      final sanitizedHost = InputSanitizer.sanitizeHostname(effectiveHost,
+      if (effectiveHost.trim().isEmpty) {
+        throw RdpTimeoutException(
+          onSelectServer != null
+              ? _t.logNoServerRespondedAny
+              : _t.logInvalidNoHost,
+        );
+      }
+
+      var sanitizedHost = InputSanitizer.sanitizeHostname(effectiveHost,
           fieldName: _t.rdpServer);
       final sanitizedPort = InputSanitizer.sanitizePort(
         effectivePort.toString(),
@@ -756,6 +781,8 @@ class ConnectionWorkflowService {
         logMessage: _t.logWorkflowStepVerify,
       );
 
+      var dnsResolved = false;
+      String? dnsWarning;
       try {
         final addresses = await guard(
           InternetAddress.lookup(sanitizedHost)
@@ -763,6 +790,7 @@ class ConnectionWorkflowService {
           timeout: const Duration(seconds: 6),
         );
         if (addresses.isNotEmpty) {
+          dnsResolved = true;
           yield WorkflowState(
             step: ConnectionStep.preLaunch,
             logMessage: _t.logWorkflowDnsResolved(
@@ -772,17 +800,25 @@ class ConnectionWorkflowService {
           );
         }
       } on TimeoutException {
-        yield WorkflowState(
-          step: ConnectionStep.preLaunch,
-          logMessage: _t.logWorkflowDnsTimeout,
-          isError: true,
-        );
+        dnsWarning = _t.logWorkflowDnsTimeout;
       } catch (e) {
-        yield WorkflowState(
-          step: ConnectionStep.preLaunch,
-          logMessage: _t.logWorkflowDnsError(sanitizedHost, '$e'),
-          isError: true,
-        );
+        dnsWarning = _t.logWorkflowDnsError(sanitizedHost, '$e');
+      }
+      if (!dnsResolved) {
+        final fallbackIp = gatewayResolvedIps[sanitizedHost];
+        if (fallbackIp != null) {
+          yield WorkflowState(
+            step: ConnectionStep.preLaunch,
+            logMessage: _t.logWorkflowDnsResolved(sanitizedHost, fallbackIp),
+          );
+          sanitizedHost = fallbackIp;
+        } else if (dnsWarning != null) {
+          yield WorkflowState(
+            step: ConnectionStep.preLaunch,
+            logMessage: dnsWarning,
+            isError: true,
+          );
+        }
       }
 
       final hostPing = await guard(

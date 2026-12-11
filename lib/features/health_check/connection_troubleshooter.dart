@@ -58,6 +58,7 @@ class ConnectionTroubleshooter {
     required bool requiresNetworkConfig,
     required bool supportsRouteChanges,
     required bool preferMostStableServer,
+    bool embeddedRdpActive = false,
     required ({String gateway, String iface}) Function() readNetworkValues,
     required void Function(String gateway, String iface) applyNetworkValues,
     required String Function() readRdpHost,
@@ -133,7 +134,8 @@ class ConnectionTroubleshooter {
       findings: findings,
     );
 
-    final available = await rdpLauncher.isRdpClientAvailable();
+    final available =
+        embeddedRdpActive || await rdpLauncher.isRdpClientAvailable();
     onLog(
       available ? l10n.logRdpClientAvailable : l10n.logRdpClientUnavailable,
       isError: !available,

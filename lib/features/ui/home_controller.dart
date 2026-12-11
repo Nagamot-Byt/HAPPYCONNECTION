@@ -55,6 +55,7 @@ class HomeController extends ChangeNotifier {
 
   /// Cancellation token for the connection that is currently running.
   ConnectionAttempt? _connectionAttempt;
+  Completer<void>? _activeConnectCompleter;
 
   ServerPreset? _cachedDiagnosis;
   DateTime? _cachedDiagnosisAt;
@@ -753,6 +754,7 @@ class HomeController extends ChangeNotifier {
         requiresNetworkConfig: _requiresNetworkConfig,
         supportsRouteChanges: _supportsRouteChanges,
         preferMostStableServer: preferMostStableServer,
+        embeddedRdpActive: embeddedRdpSupported && preferEmbeddedRdp,
         readNetworkValues: () => (
           gateway: gatewayCtrl.text,
           iface: ifaceCtrl.text,
@@ -809,6 +811,8 @@ class HomeController extends ChangeNotifier {
     _step = ConnectionStep.diagnostics;
     final attempt = ConnectionAttempt();
     _connectionAttempt = attempt;
+    final connectCompleter = Completer<void>();
+    _activeConnectCompleter = connectCompleter;
     _notify();
 
     try {
@@ -983,6 +987,10 @@ class HomeController extends ChangeNotifier {
       wifiPasswordCtrl.clear();
       _busy = false;
       _connectionAttempt = null;
+      _activeConnectCompleter = null;
+      if (!connectCompleter.isCompleted) {
+        connectCompleter.complete();
+      }
       if (_step == ConnectionStep.diagnostics) {
         _step = ConnectionStep.idle;
       }
@@ -990,9 +998,17 @@ class HomeController extends ChangeNotifier {
     }
   }
 
-  Future<void> disconnect() async {
+  Future<void> disconnect({bool waitForConnect = false}) async {
     _sessionActive = false;
-    if (_busy) return;
+    if (_busy) {
+      final pendingConnect = _activeConnectCompleter;
+      if (!waitForConnect || pendingConnect == null) return;
+      await pendingConnect.future.timeout(
+        const Duration(seconds: 5),
+        onTimeout: () {},
+      );
+      if (_busy) return;
+    }
     clearGuidance();
     _busy = true;
     _notify();

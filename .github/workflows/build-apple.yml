@@ -74,7 +74,12 @@ jobs:
         run: flutter config --enable-ios
 
       - name: Install iOS pods
-        run: pod install
+        run: |
+          if [ -f Podfile ]; then
+            pod install
+          else
+            echo "No Podfile found in ios/; skipping pod install."
+          fi
         working-directory: ios
 
       - name: Build iOS for Simulator (no codesign)

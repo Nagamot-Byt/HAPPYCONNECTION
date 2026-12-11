@@ -2251,4 +2251,116 @@ void main() {
     expect(controller.canCancelConnection, isFalse);
     expect(controller.guidanceTitle, 'Conexión cancelada');
   });
+
+  test('troubleshooter skips external RDP check when embedded engine is active',
+      () async {
+    final embeddedController = HomeController(
+      settings: mockSettingsStorage,
+      wifiManager: mockWifiManager,
+      routeManager: mockRouteManager,
+      networkDiagnostics: mockNetworkDiagnostics,
+      rdpLauncher: mockRdpLauncher,
+      rdpSession: FakeRdpSession(available: true),
+      workflowService: mockWorkflowService,
+      l10n: AppLocalizationsEs(),
+    );
+    addTearDown(embeddedController.dispose);
+    when(() => mockWifiManager.scanNetworks())
+        .thenAnswer((_) async => ['HUV_WIFI']);
+    when(() => mockWifiManager.getCurrentConnectionInfo()).thenAnswer(
+      (_) async => const WifiConnectionInfo(
+        ssid: 'HUV_WIFI',
+        interfaceName: 'wlan0',
+        gateway: '192.168.1.1',
+      ),
+    );
+    when(() => mockRouteManager.verifyRoutes(
+          hospitalSubnets: any(named: 'hospitalSubnets'),
+          gateway: any(named: 'gateway'),
+          interfaceName: any(named: 'interfaceName'),
+        )).thenAnswer((_) async => const <String>[]);
+    when(() => mockNetworkDiagnostics.ping('10.0.0.50'))
+        .thenAnswer((_) async => 5);
+    when(() => mockNetworkDiagnostics.checkTcpPortDetailed('10.0.0.50', 3389))
+        .thenAnswer((_) async => const NetworkProbeResult(value: 10));
+    when(() => mockRdpLauncher.isRdpClientAvailable())
+        .thenAnswer((_) async => false);
+    when(() => mockWorkflowService.hostCidrResolver)
+        .thenReturn((host) async => ['$host/32']);
+
+    await embeddedController.init();
+    embeddedController.rdpHostCtrl.text = '10.0.0.50';
+    embeddedController.preferMostStableServer = false;
+
+    await embeddedController.runConnectionTroubleshooter();
+
+    expect(embeddedController.guidanceIsError, isFalse);
+    verifyNever(() => mockRdpLauncher.isRdpClientAvailable());
+  });
+
+  test('disconnect with waitForConnect waits for saving to complete', () async {
+    controller.rdpHostCtrl.text = '10.0.0.50';
+    controller.gatewayCtrl.text = '192.168.1.1';
+    controller.ifaceCtrl.text = 'wlan0';
+    controller.preferMostStableServer = false;
+
+    final saveGate = Completer<void>();
+    final secondSaveStarted = Completer<void>();
+    var saveCalls = 0;
+    when(() => mockSettingsStorage.save()).thenAnswer((_) {
+      saveCalls++;
+      // First save runs before workflow; second runs after workflow finishes.
+      if (saveCalls == 2) {
+        secondSaveStarted.complete();
+        return saveGate.future;
+      }
+      return Future<void>.value();
+    });
+    when(() => mockSettingsStorage.setPendingSplitTunnelCleanup(
+          subnets: any(named: 'subnets'),
+          gateway: any(named: 'gateway'),
+          interfaceName: any(named: 'interfaceName'),
+        )).thenAnswer((_) async {});
+    when(() => mockSettingsStorage.clearPendingSplitTunnelCleanup())
+        .thenAnswer((_) async {});
+    when(() => mockRouteManager.disableSplitTunnel())
+        .thenAnswer((_) async => 'Túnel retirado');
+    when(() => mockWorkflowService.connect(
+          subnets: any(named: 'subnets'),
+          host: any(named: 'host'),
+          user: any(named: 'user'),
+          domain: any(named: 'domain'),
+          selectedWifi: any(named: 'selectedWifi'),
+          gateway: any(named: 'gateway'),
+          iface: any(named: 'iface'),
+          resolvedPort: any(named: 'resolvedPort'),
+          rdpProfile: any(named: 'rdpProfile'),
+          wifiPassword: any(named: 'wifiPassword'),
+          attempt: any(named: 'attempt'),
+          onSelectServer: any(named: 'onSelectServer'),
+          onSplitTunnelEnabled: any(named: 'onSplitTunnelEnabled'),
+          onSplitTunnelRolledBack: any(named: 'onSplitTunnelRolledBack'),
+          onSplitTunnelUnavailable: any(named: 'onSplitTunnelUnavailable'),
+        )).thenAnswer((invocation) async* {
+      final onEnabled = invocation.namedArguments[#onSplitTunnelEnabled]
+          as Future<void> Function(List<String>, String, String)?;
+      await onEnabled?.call(['10.0.0.50/32'], '192.168.1.1', 'wlan0');
+      yield const WorkflowState(
+        step: ConnectionStep.done,
+        logMessage: 'Listo',
+        isFinished: true,
+      );
+    });
+
+    final connectFuture = controller.connect();
+    await secondSaveStarted.future;
+    expect(controller.busy, isTrue);
+
+    final disconnectFuture = controller.disconnect(waitForConnect: true);
+    saveGate.complete();
+    await Future.wait([connectFuture, disconnectFuture]);
+
+    expect(controller.splitTunnelActive, isFalse);
+    verify(() => mockRouteManager.disableSplitTunnel()).called(1);
+  });
 }

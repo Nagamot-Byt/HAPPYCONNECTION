@@ -102,7 +102,7 @@ class _HomeScreenContentState extends State<_HomeScreenContent> {
       } finally {
         if (mounted) {
           controller.consumePendingSession();
-          await controller.disconnect();
+          await controller.disconnect(waitForConnect: true);
         }
         _navigating = false;
       }

@@ -5,18 +5,83 @@ import 'package:flutter/services.dart';
 import 'package:flutter_gen/gen_l10n/app_localizations.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:integration_test/integration_test.dart';
+import 'package:medlink_connect/core/connection_workflow_service.dart';
+import 'package:medlink_connect/core/exceptions.dart';
 import 'package:medlink_connect/core/injection.dart';
+import 'package:medlink_connect/core/network_diagnostics.dart';
+import 'package:medlink_connect/core/rdp_launcher.dart';
 import 'package:medlink_connect/core/rdp_session.dart';
+import 'package:medlink_connect/core/route_manager.dart';
 import 'package:medlink_connect/core/wifi_manager.dart';
+import 'package:medlink_connect/features/rdp_launcher/default_rdp_launcher.dart';
 import 'package:medlink_connect/features/rdp_session/default_rdp_session.dart';
 import 'package:medlink_connect/features/rdp_session/rdp_session_screen.dart';
 import 'package:medlink_connect/features/ui/home_controller.dart';
 import 'package:medlink_connect/features/ui/widgets/network_diagnostics_view.dart';
+import 'package:medlink_connect/features/wifi/default_wifi_manager.dart';
 import 'package:medlink_connect/main.dart';
 import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 const _expectWifiUi = bool.fromEnvironment('EXPECT_WIFI_UI');
+
+/// Unprivileged [RouteManager] double used in desktop integration tests so
+/// end-to-end flow checks exercise real diagnostics and FreeRDP channels
+/// without prompting `pkexec` for root privileges.
+class _UnprivilegedRouteManager implements RouteManager {
+  int enableCalls = 0;
+  int disableCalls = 0;
+
+  @override
+  Future<String> addRoute({
+    required String destinationCidr,
+    required String gateway,
+    required String interfaceName,
+  }) async =>
+      'ok';
+
+  @override
+  Future<String> removeRoute({
+    required String destinationCidr,
+    String? gateway,
+    String? interfaceName,
+  }) async =>
+      'ok';
+
+  @override
+  Future<String> enableSplitTunnel({
+    required List<String> hospitalSubnets,
+    required String gateway,
+    required String interfaceName,
+  }) async {
+    enableCalls++;
+    return 'ok';
+  }
+
+  @override
+  Future<String> disableSplitTunnel() async {
+    disableCalls++;
+    return 'ok';
+  }
+
+  @override
+  Future<String> getRoutes() async => '';
+
+  @override
+  Future<Map<String, String>> getPrimaryDefaultRouteInfo() async =>
+      const {'gateway': '127.0.0.1', 'interfaceName': 'lo'};
+
+  @override
+  Future<List<String>> listInterfaces() async => const ['lo'];
+
+  @override
+  Future<List<String>> verifyRoutes({
+    required List<String> hospitalSubnets,
+    required String gateway,
+    required String interfaceName,
+  }) async =>
+      const [];
+}
 
 void main() {
   IntegrationTestWidgetsFlutterBinding.ensureInitialized();
@@ -151,6 +216,94 @@ void main() {
       await tester.pump(const Duration(milliseconds: 100));
     }
     expect(find.bySubtype<OutlinedButton>(), findsOneWidget);
+  });
+
+  testWidgets('wifi and rdp_launcher plugins respond without missing plugin',
+      (tester) async {
+    final wifi = DefaultWifiManager();
+    try {
+      final info = await wifi.getCurrentConnectionInfo();
+      expect(info.ssid, isA<String>());
+    } on WifiConnectionException {
+      // NetworkManager may be stopped in headless environments, which still
+      // proves the native plugin channel responded cleanly.
+    }
+
+    final launcher = DefaultRdpLauncher();
+    final available = await launcher.isRdpClientAvailable();
+    expect(available, isA<bool>());
+  });
+
+  testWidgets(
+      'end-to-end workflow runs native diagnostics, opens embedded RDP session, and cleans up',
+      (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    await getIt.reset();
+    await configureDependencies();
+    addTearDown(() async {
+      await getIt.reset();
+      await configureDependencies();
+    });
+
+    final routeDouble = _UnprivilegedRouteManager();
+    getIt.unregister<RouteManager>();
+    getIt.registerSingleton<RouteManager>(routeDouble);
+    getIt.unregister<ConnectionWorkflowService>();
+    getIt.registerSingleton<ConnectionWorkflowService>(
+      ConnectionWorkflowService(
+        routeDouble,
+        getIt<NetworkDiagnostics>(),
+        getIt<RdpLauncher>(),
+        wifiManager: getIt<WifiManager>(),
+      ),
+    );
+
+    final server = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(server.close);
+    server.listen((socket) => socket.destroy());
+
+    final rdpAvailable = await getIt<RdpSession>().isAvailable();
+    if (!rdpAvailable) {
+      return;
+    }
+
+    await tester.pumpWidget(const MedLinkConnectApp());
+    await tester.pump(const Duration(seconds: 1));
+
+    final diagnosticsFinder = find.byType(NetworkDiagnosticsView);
+    expect(diagnosticsFinder, findsOneWidget);
+    final controller = Provider.of<HomeController>(
+      tester.element(diagnosticsFinder),
+      listen: false,
+    );
+
+    final deadline = DateTime.now().add(const Duration(seconds: 10));
+    while (!controller.loaded && DateTime.now().isBefore(deadline)) {
+      await tester.pump(const Duration(milliseconds: 100));
+    }
+    expect(controller.loaded, isTrue);
+
+    controller.preferMostStableServer = false;
+    controller.preferEmbeddedRdp = true;
+    controller.rdpHostCtrl.text = '127.0.0.1';
+    controller.rdpPortCtrl.text = '${server.port}';
+    controller.gatewayCtrl.text = '127.0.0.1';
+    controller.ifaceCtrl.text = 'lo';
+    await tester.pump();
+
+    await controller.connect();
+    await tester.pumpAndSettle(const Duration(seconds: 2));
+
+    expect(routeDouble.enableCalls, 1);
+    expect(find.byType(RdpSessionScreen), findsOneWidget);
+    expect(find.textContaining('127.0.0.1:${server.port}'), findsOneWidget);
+
+    await tester.tap(find.byType(BackButton));
+    await tester.pumpAndSettle(const Duration(seconds: 2));
+
+    expect(find.byType(RdpSessionScreen), findsNothing);
+    expect(routeDouble.disableCalls, 1);
+    expect(controller.splitTunnelActive, isFalse);
   });
 
   testWidgets(

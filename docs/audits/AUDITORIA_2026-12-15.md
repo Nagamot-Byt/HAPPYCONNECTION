@@ -75,7 +75,9 @@ Se ejecutaron las pruebas de sesión y se recompilaron los paquetes:
   TOFU, rotación de certificado, `ignore_certificate`, reintento TLS heredado y
   sesión RDP completa con servidor FreeRDP en proceso. Esta última verifica
   el handshake MCS/seguridad/activación, el estado `connected` del motor y que
-  el servidor recibe usuario, dominio y contraseña.
+  el servidor recibe usuario, dominio y contraseña. También cubre credenciales
+  rechazadas: el servidor rechaza tras recibir Client Info y el motor reporta
+  `failed` (nunca `connected`) con el mensaje de error de FreeRDP.
 - Guía operativa para repetir la validación contra el servidor real desde la
   red del hospital: `docs/GUIA_VALIDACION_RDP_HOSPITAL.md`.
 - `./scripts/build_linux.sh`: código 0; se regeneraron los artefactos en

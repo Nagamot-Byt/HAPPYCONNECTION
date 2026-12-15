@@ -10,6 +10,8 @@
 // 6. Automatic fallback to legacy TLS for TLS 1.0-only servers.
 // 7. Full RDP session handshake with an in-process FreeRDP server: validates
 //    credentials received by the server and the engine's kConnected state.
+// 8. Rejected credentials: the server denies the connection and the engine
+//    reports kFailed with the server error message.
 
 #include <arpa/inet.h>
 #include <dlfcn.h>
@@ -37,6 +39,7 @@
 #include <freerdp/channels/channels.h>
 #include <freerdp/crypto/certificate.h>
 #include <freerdp/crypto/privatekey.h>
+#include <freerdp/error.h>
 #include <freerdp/freerdp.h>
 #include <freerdp/listener.h>
 #include <freerdp/peer.h>
@@ -160,8 +163,10 @@ struct FullSessionOutcome {
   medlink::RdpEngine::State terminal_state =
       medlink::RdpEngine::State::kDisconnected;
   bool saw_connected = false;
+  bool server_received_credentials = false;
   bool server_post_connect = false;
   bool server_activated = false;
+  std::string failure_message;
   std::string username;
   std::string password;
   std::string domain;
@@ -170,7 +175,10 @@ struct FullSessionOutcome {
 struct FullServerState {
   std::string cert_path;
   std::string key_path;
+  bool reject_credentials = false;
   std::atomic<bool> stop{false};
+  std::atomic<bool> credentials_received{false};
+  std::atomic<bool> rejected{false};
   std::atomic<bool> post_connect{false};
   std::atomic<bool> activated{false};
   std::string username;
@@ -183,14 +191,36 @@ const char* SettingString(rdpSettings* settings, FreeRDP_Settings_Keys_String ke
   return value != nullptr ? value : "";
 }
 
-BOOL OnPeerPostConnect(freerdp_peer* client) {
-  auto* state = static_cast<FullServerState*>(client->ContextExtra);
-  if (state == nullptr) return FALSE;
+void CaptureCredentials(freerdp_peer* client, FullServerState* state) {
   rdpSettings* settings = client->context->settings;
   state->username = SettingString(settings, FreeRDP_Username);
   state->password = SettingString(settings, FreeRDP_Password);
   state->domain = SettingString(settings, FreeRDP_Domain);
+  state->credentials_received.store(true);
+}
+
+BOOL OnPeerPostConnect(freerdp_peer* client) {
+  auto* state = static_cast<FullServerState*>(client->ContextExtra);
+  if (state == nullptr) return FALSE;
+  CaptureCredentials(client, state);
   state->post_connect.store(true);
+  return TRUE;
+}
+
+// Rejects after the Client Info PDU has been parsed, before capabilities
+// activation, so the client fails instead of briefly reaching connected.
+BOOL OnPeerReachedState(freerdp_peer* client, CONNECTION_STATE connection_state) {
+  auto* state = static_cast<FullServerState*>(client->ContextExtra);
+  if (state == nullptr || !state->reject_credentials) return TRUE;
+  if (connection_state != CONNECTION_STATE_CONNECT_TIME_AUTO_DETECT_REQUEST) {
+    return TRUE;
+  }
+  CaptureCredentials(client, state);
+  state->rejected.store(true);
+  freerdp_set_error_info(client->context->rdp, ERRINFO_SERVER_DENIED_CONNECTION);
+  freerdp_send_error_info(client->context->rdp);
+  // Keep the transport alive so the client receives the Error Info PDU and
+  // reports the server rejection instead of a generic transport failure.
   return TRUE;
 }
 
@@ -231,10 +261,13 @@ void ServePeer(freerdp_peer* client, FullServerState* state) {
                 settings, FreeRDP_EncryptionLevel,
                 ENCRYPTION_LEVEL_CLIENT_COMPATIBLE) &&
             freerdp_settings_set_bool(settings, FreeRDP_SuppressOutput, TRUE) &&
+            freerdp_settings_set_bool(settings, FreeRDP_SupportErrorInfoPdu,
+                                      TRUE) &&
             freerdp_settings_set_uint32(settings, FreeRDP_ColorDepth, 32);
   }
 
   if (ready) {
+    client->ReachedState = OnPeerReachedState;
     client->PostConnect = OnPeerPostConnect;
     client->Activate = OnPeerActivate;
     ready = client->Initialize(client) == TRUE;
@@ -267,6 +300,7 @@ BOOL OnPeerAccepted(freerdp_listener* instance, freerdp_peer* client) {
 bool RunFullRdpSession(const std::string& cert_path,
                        const std::string& key_path,
                        const std::string& trusted_fingerprint,
+                       bool reject_credentials,
                        FullSessionOutcome* outcome) {
   static const bool ssl_initialized =
       winpr_InitializeSSL(WINPR_SSL_INIT_DEFAULT) != 0;
@@ -284,6 +318,7 @@ bool RunFullRdpSession(const std::string& cert_path,
   FullServerState state;
   state.cert_path = cert_path;
   state.key_path = key_path;
+  state.reject_credentials = reject_credentials;
   listener->info = &state;
   listener->PeerAccepted = OnPeerAccepted;
   if (!listener->OpenFromSocket(listener, listen_fd)) {
@@ -309,7 +344,7 @@ bool RunFullRdpSession(const std::string& cert_path,
   medlink::RdpEngine engine;
   std::atomic<bool> done{false};
   engine.SetCallbacks(
-      [&](medlink::RdpEngine::State s, const std::string&) {
+      [&](medlink::RdpEngine::State s, const std::string& message) {
         if (s == medlink::RdpEngine::State::kConnected) {
           outcome->saw_connected = true;
         }
@@ -321,6 +356,9 @@ bool RunFullRdpSession(const std::string& cert_path,
         bool expected = false;
         if (done.compare_exchange_strong(expected, true)) {
           outcome->terminal_state = s;
+          if (s == medlink::RdpEngine::State::kFailed) {
+            outcome->failure_message = message;
+          }
         }
       },
       []() {});
@@ -352,6 +390,7 @@ bool RunFullRdpSession(const std::string& cert_path,
   listener->Close(listener);
   freerdp_listener_free(listener);
 
+  outcome->server_received_credentials = state.credentials_received.load();
   outcome->server_post_connect = state.post_connect.load();
   outcome->server_activated = state.activated.load();
   outcome->username = state.username;
@@ -609,17 +648,21 @@ int main() {
   // 6. Full RDP session: server receives credentials and client reaches
   //    kConnected after completing the FreeRDP connection sequence.
   FullSessionOutcome session_out;
-  const bool session_done =
-      RunFullRdpSession(cert_a, key_a, unknown_out.fingerprint, &session_out);
+  const bool session_done = RunFullRdpSession(cert_a, key_a,
+                                              unknown_out.fingerprint, false,
+                                              &session_out);
   if (!session_done || !session_out.saw_connected ||
       session_out.terminal_state != medlink::RdpEngine::State::kConnected ||
+      !session_out.server_received_credentials ||
       !session_out.server_post_connect || !session_out.server_activated ||
       session_out.username != "audit" || session_out.password != "s3creta" ||
       session_out.domain != "HOSPITAL") {
     std::fprintf(stderr,
-                 "FAIL: full RDP session (connected=%d post_connect=%d "
-                 "activated=%d user='%s' domain='%s' password='%s')\n",
+                 "FAIL: full RDP session (connected=%d credentials=%d "
+                 "post_connect=%d activated=%d user='%s' domain='%s' "
+                 "password='%s')\n",
                  session_out.saw_connected ? 1 : 0,
+                 session_out.server_received_credentials ? 1 : 0,
                  session_out.server_post_connect ? 1 : 0,
                  session_out.server_activated ? 1 : 0,
                  session_out.username.c_str(), session_out.domain.c_str(),
@@ -629,6 +672,42 @@ int main() {
     std::printf(
         "PASS: TestRdpSessionCredentialsAndConnected (user=%s domain=%s)\n",
         session_out.username.c_str(), session_out.domain.c_str());
+  }
+
+  // 7. Rejected credentials: the server receives the Client Info PDU, refuses
+  //    the session before activation, and the engine must report kFailed with
+  //    an error message (never kConnected).
+  FullSessionOutcome rejected_out;
+  const bool rejected_done = RunFullRdpSession(
+      cert_a, key_a, unknown_out.fingerprint, true, &rejected_out);
+  const char* expected_reject_message =
+      freerdp_get_last_error_string(FREERDP_ERROR_CONNECT_TRANSPORT_FAILED);
+  if (!rejected_done || rejected_out.saw_connected ||
+      rejected_out.terminal_state != medlink::RdpEngine::State::kFailed ||
+      !rejected_out.server_received_credentials ||
+      rejected_out.server_activated || rejected_out.username != "audit" ||
+      rejected_out.password != "s3creta" ||
+      rejected_out.domain != "HOSPITAL" ||
+      rejected_out.failure_message.empty() ||
+      expected_reject_message == nullptr ||
+      rejected_out.failure_message != expected_reject_message) {
+    std::fprintf(stderr,
+                 "FAIL: rejected credentials (connected=%d state_failed=%d "
+                 "credentials=%d activated=%d message='%s' expected='%s')\n",
+                 rejected_out.saw_connected ? 1 : 0,
+                 rejected_out.terminal_state ==
+                         medlink::RdpEngine::State::kFailed
+                     ? 1
+                     : 0,
+                 rejected_out.server_received_credentials ? 1 : 0,
+                 rejected_out.server_activated ? 1 : 0,
+                 rejected_out.failure_message.c_str(),
+                 expected_reject_message != nullptr ? expected_reject_message
+                                                   : "");
+    ok = false;
+  } else {
+    std::printf("PASS: TestRdpSessionRejectedCredentials (message=%s)\n",
+                rejected_out.failure_message.c_str());
   }
 
   std::filesystem::remove_all(temp_dir);

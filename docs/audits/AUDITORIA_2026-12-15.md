@@ -53,6 +53,15 @@ temporal y generó en `dist/Linux`:
 - `MedLinkConnect_Linux_x64.tar.gz` (11 MB)
 - `medlink-connect_0.2.1_amd64.deb` (9,0 MB)
 
+Recompilación final del 15/12/2026 16:37 con los scripts de build actualizados
+(`caf337b`, `751d245`):
+
+| Artefacto | SHA-256 |
+| --- | --- |
+| `MedLinkConnect_Linux_x64.run` | `56e33be3f49c2273ad9a509bc57bca6b2f934f498f8b1ae477c6204ae037b1ac` |
+| `MedLinkConnect_Linux_x64.tar.gz` | `3d67e7d9e03513e5a75d1340505f0de68d1cd5c2bc14678a4b192d48cb39258c` |
+| `medlink-connect_0.2.1_amd64.deb` | `4615da8f57542055cf11fcec52938a8b483230121d0a9d8f6beaf1a6fad8003a` |
+
 Verificaciones de artefactos:
 
 - `readelf`: el binario declara `RUNPATH [$ORIGIN/lib]`.
@@ -61,6 +70,12 @@ Verificaciones de artefactos:
   bibliotecas de tiempo de ejecución necesarias (GnuTLS, FUSE3, Avahi, ALSA,
   Opus, Kerberos, xkbfile, pixman, OpenSSL).
 - El payload del `.run` contiene las tres bibliotecas embebidas.
+- Prueba de extracción aislada del `.run`: se ejecutó con `HOME` temporal y
+  terminó con código 0; las tres bibliotecas quedaron en
+  `~/.local/share/medlink_connect/lib/` y `ldd` las resolvió desde ese
+  directorio (`$ORIGIN/lib`), sin ninguna dependencia "not found". No se probó
+  en una máquina virtual/sistema limpio real ni se abrió la interfaz gráfica
+  sin servidor X.
 
 ## 5. Pruebas de sesión y validez de conexión (15/12/2026)
 
@@ -89,9 +104,30 @@ Se ejecutaron las pruebas de sesión y se recompilaron los paquetes:
   validez de la conexión solo se verificó contra el servidor RDP/TLS simulado
   local, no contra el servidor real del hospital.
 
-## 6. Límites
+## 6. Integración del túnel dividido Android (15/12/2026)
 
-- No se ejecutó el instalador `.deb`/`.run` en un sistema limpio ni se probó la
-  conexión contra el servidor RDP hospitalario real (DNS interno no resuelve
-  fuera de la red del hospital).
+- Se registró `SplitTunnelVpnService` en `AndroidManifest.xml` con el permiso
+  `android.permission.BIND_VPN_SERVICE` y el intent-filter `android.net.VpnService`.
+- El canal `com.medlinkconnect/route_manager` de `MainActivity` usa ahora el
+  servicio VPN para `enableSplitTunnel`, `disableSplitTunnel` y `verifyRoutes`:
+  solicita consentimiento con `VpnService.prepare` (resultado vía
+  `onActivityResult`), inicia/detiene el servicio y verifica las subredes
+  activas desde `SplitTunnelState`. Ya no requiere root ni gateway/interfaz
+  para el túnel dividido en Android.
+- `getPrimaryDefaultRouteInfo` ignora la red VPN activa y devuelve el
+  gateway/interfaz de la red física subyacente.
+- Se corrigieron dos errores de compilación del servicio Kotlin: dos
+  `companion object` en la misma clase y `lock.wait()` sobre `Any`.
+- Verificación: `./gradlew :app:compileDebugKotlin` terminó con código 0. No se
+  probó en un dispositivo Android real ni se generó APK.
+
+## 7. Límites
+
+- No se ejecutó el instalador `.deb`/`.run` en una máquina limpia real (solo
+  extracción/instalación del `.run` con `HOME` temporal y verificación con
+  `ldd`), no se abrió la GUI sin servidor X y no se probó la conexión contra el
+  servidor RDP hospitalario real (DNS interno no resuelve fuera de la red del
+  hospital).
+- La integración Android se validó solo por compilación Kotlin; no se probó el
+  consentimiento VPN ni el túnel en un dispositivo/emulador.
 - No se ejecutaron workflows de CI ni se hizo commit/push de los cambios.

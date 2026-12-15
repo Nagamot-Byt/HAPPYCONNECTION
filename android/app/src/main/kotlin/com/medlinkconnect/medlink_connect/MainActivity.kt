@@ -8,6 +8,7 @@ import android.net.LinkProperties
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.Uri
+import android.net.VpnService
 import android.os.Build
 import android.os.Bundle
 import android.system.Os
@@ -19,6 +20,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.BufferedReader
@@ -37,6 +39,29 @@ class MainActivity : FlutterActivity() {
     private val CHANNEL_ROUTE = "com.medlinkconnect/route_manager"
     private val CHANNEL_RDP = "com.medlinkconnect/rdp_launcher"
     private val ioScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
+
+    private val VPN_CONSENT_REQUEST = 0x5650
+    private var vpnConsentResult: MethodChannel.Result? = null
+    private var vpnConsentSubnets: List<String> = emptyList()
+
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode != VPN_CONSENT_REQUEST) return
+        val pending = vpnConsentResult
+        val subnets = vpnConsentSubnets
+        vpnConsentResult = null
+        vpnConsentSubnets = emptyList()
+        if (pending == null) return
+        if (resultCode == RESULT_OK) {
+            startVpnTunnel(subnets, pending)
+        } else {
+            pending.error(
+                "permiso_denegado",
+                "Se requiere el permiso de VPN de Android para habilitar el túnel dividido.",
+                null
+            )
+        }
+    }
 
     override fun onDestroy() {
         ioScope.cancel()
@@ -599,118 +624,135 @@ class MainActivity : FlutterActivity() {
         subnets: List<String>, gw: String, iface: String,
         result: MethodChannel.Result
     ) {
-        if (!isSafeIpv4(gw) || !safeInterface.matches(iface) ||
-            subnets.any { !isSafeCidr(it.trim()) || isDefaultCidr(it.trim()) }
+        val normalized = subnets.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+        if (normalized.isEmpty() ||
+            normalized.any { !isSafeCidr(it) || isDefaultCidr(it) }
         ) {
             result.error("argumento_invalido", "Parámetros de túnel inválidos", null)
             return
         }
-        if (ipUnspecified(gw)) {
-            result.error("argumento_invalido", "Gateway inválido", null)
+        if ((gw.isNotEmpty() && (!isSafeIpv4(gw) || ipUnspecified(gw))) ||
+            (iface.isNotEmpty() && !safeInterface.matches(iface))
+        ) {
+            result.error("argumento_invalido", "Parámetros de túnel inválidos", null)
+            return
+        }
+        // El túnel dividido de Android usa VpnService (sin root). El gateway y
+        // la interfaz que llegan desde Flutter se aceptan pero no se requieren:
+        // el servicio captura las subredes y las reenvía por la red física.
+        val pending = vpnConsentResult
+        if (pending != null) {
+            vpnConsentResult = null
+            vpnConsentSubnets = emptyList()
+            pending.error(
+                "cancelado",
+                "Solicitud de túnel reemplazada por una nueva.",
+                null
+            )
+        }
+        val prepareIntent = VpnService.prepare(this)
+        if (prepareIntent != null) {
+            vpnConsentResult = result
+            vpnConsentSubnets = normalized
+            try {
+                startActivityForResult(prepareIntent, VPN_CONSENT_REQUEST)
+            } catch (t: Throwable) {
+                vpnConsentResult = null
+                vpnConsentSubnets = emptyList()
+                result.error(
+                    "error_tunel_dividido",
+                    "No se pudo solicitar el permiso de VPN: ${t.message}",
+                    null
+                )
+            }
+            return
+        }
+        startVpnTunnel(normalized, result)
+    }
+
+    private fun startVpnTunnel(subnets: List<String>, result: MethodChannel.Result) {
+        try {
+            val intent = Intent(this, SplitTunnelVpnService::class.java).apply {
+                action = SplitTunnelVpnService.ACTION_START
+                putStringArrayListExtra(
+                    SplitTunnelVpnService.EXTRA_SUBNETS,
+                    ArrayList(subnets)
+                )
+            }
+            startService(intent)
+        } catch (t: Throwable) {
+            result.error(
+                "error_tunel_dividido",
+                "No se pudo iniciar el servicio VPN: ${t.message}",
+                null
+            )
             return
         }
         ioScope.launch {
-            val pending = subnets.map { it.trim() }.filter { it.isNotEmpty() }
-                .filterNot { routeExists(it, gw, iface) }
-            if (pending.isEmpty()) {
-                withContext(Dispatchers.Main) {
-                    result.success("Las rutas del túnel dividido ya existen.")
+            var error: String? = null
+            var attempts = 0
+            while (attempts < 40) {
+                if (SplitTunnelState.active &&
+                    SplitTunnelState.subnets.containsAll(subnets)
+                ) {
+                    break
                 }
-                return@launch
-            }
-            if (!isUptimeAsRoot()) {
-                withContext(Dispatchers.Main) {
-                    result.error("permiso_denegado",
-                        "Se requieren privilegios ROOT (su). Si tu dispositivo no es rooteado, usa VpnService.",
-                        null)
+                val lastError = SplitTunnelState.lastError
+                if (!lastError.isNullOrBlank()) {
+                    error = lastError
+                    break
                 }
-                return@launch
-            }
-            val added = mutableListOf<TrackedRoute>()
-            fun rollback() {
-                for (prev in added) {
-                    runShell(
-                        "su -c 'ip route del ${prev.destination} via ${prev.gateway} " +
-                            "dev ${prev.interfaceName}' 2>&1"
-                    )
-                }
-            }
-            for (subnet in pending) {
-                removeTrackedFor(subnet)
-                if (routeExistsAny(subnet)) {
-                    rollback()
-                    withContext(Dispatchers.Main) {
-                        result.error("conflicto_ruta",
-                            "Ya existe una ruta para $subnet en otra interfaz. Revísala antes de continuar.",
-                            null)
-                    }
-                    return@launch
-                }
-                val cmd = "su -c 'ip route add $subnet via $gw dev $iface' 2>&1"
-                val r = runShell(cmd)
-                if (r.first != 0 || !routeExists(subnet, gw, iface)) {
-                    rollback()
-                    withContext(Dispatchers.Main) {
-                        result.error("error_tunel_dividido",
-                            "Error en ruta $subnet. Se revirtieron los cambios.", null)
-                    }
-                    return@launch
-                }
-                added.add(TrackedRoute(subnet, gw, iface))
-            }
-            synchronized(routeLock) {
-                for (route in added) {
-                    if (trackedRoutes.none {
-                            it.destination == route.destination &&
-                                it.gateway == route.gateway &&
-                                it.interfaceName == route.interfaceName
-                        }) {
-                        trackedRoutes.add(route)
-                    }
-                }
+                delay(50)
+                attempts++
             }
             withContext(Dispatchers.Main) {
-                result.success("Túnel dividido habilitado exitosamente. ${added.size} ruta(s) agregada(s).")
+                when {
+                    error != null -> result.error(
+                        "error_tunel_dividido", error, null
+                    )
+                    SplitTunnelState.active -> result.success(
+                        "Túnel dividido habilitado con VpnService. " +
+                            "${subnets.size} subred(es) enrutada(s)."
+                    )
+                    else -> result.error(
+                        "error_tunel_dividido",
+                        "El servicio VPN no confirmó el túnel en el tiempo esperado.",
+                        null
+                    )
+                }
             }
         }
     }
 
     private fun handleDisableSplit(result: MethodChannel.Result) {
         ioScope.launch {
-            val current = synchronized(routeLock) { ArrayList(trackedRoutes) }
-            if (current.isEmpty()) {
+            if (!SplitTunnelState.active) {
                 withContext(Dispatchers.Main) {
-                    result.success("No hay rutas de túnel dividido activas.")
+                    result.success("No hay túnel dividido activo.")
                 }
                 return@launch
             }
-            val msgs = mutableListOf<String>()
-            val failed = mutableListOf<TrackedRoute>()
-            for (route in current) {
-                val r = runShell(
-                    "su -c 'ip route del ${route.destination} via ${route.gateway} " +
-                        "dev ${route.interfaceName}' 2>&1"
-                )
-                val alreadyGone = r.second.contains("no such process", ignoreCase = true) ||
-                    r.second.contains("not in table", ignoreCase = true)
-                val gone = r.first == 0 || alreadyGone ||
-                    !routeExists(route.destination, route.gateway, route.interfaceName)
-                if (gone) {
-                    msgs.add("Ruta ${route.destination} eliminada.")
-                } else {
-                    failed.add(route)
-                    msgs.add("Error al eliminar ${route.destination}: ${r.second.take(120)}")
-                }
+            try {
+                val stopIntent = Intent(this@MainActivity, SplitTunnelVpnService::class.java)
+                    .setAction(SplitTunnelVpnService.ACTION_STOP)
+                startService(stopIntent)
+            } catch (_: Throwable) {
+                stopService(Intent(this@MainActivity, SplitTunnelVpnService::class.java))
             }
-            synchronized(routeLock) {
-                trackedRoutes.clear()
-                trackedRoutes.addAll(failed)
+            var attempts = 0
+            while (SplitTunnelState.active && attempts < 20) {
+                delay(50)
+                attempts++
             }
             withContext(Dispatchers.Main) {
-                if (failed.isEmpty()) {
-                    result.success(msgs.joinToString(" "))
+                if (SplitTunnelState.active) {
+                    result.error(
+                        "error_comando",
+                        "No se pudo detener el túnel dividido.",
+                        null
+                    )
                 } else {
-                    result.error("error_comando", msgs.joinToString(" "), null)
+                    result.success("Túnel dividido deshabilitado.")
                 }
             }
         }
@@ -733,9 +775,25 @@ class MainActivity : FlutterActivity() {
             try {
                 val cm = getSystemService(CONNECTIVITY_SERVICE) as ConnectivityManager
                 val active = cm.activeNetwork
-                val network = active ?: cm.allNetworks.firstOrNull { candidate ->
+                val activeIsVpn = active?.let { candidate ->
                     cm.getNetworkCapabilities(candidate)
-                        ?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true
+                        ?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true
+                } == true
+                // Con el túnel dividido activo la red activa es la VPN; el
+                // gateway/interfaz reales son los de la red física subyacente.
+                val network = if (active != null && !activeIsVpn) {
+                    active
+                } else {
+                    val candidates = cm.allNetworks.filter { candidate ->
+                        val caps = cm.getNetworkCapabilities(candidate)
+                        caps != null &&
+                            !caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN) &&
+                            caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                    }
+                    candidates.firstOrNull { candidate ->
+                        cm.getNetworkCapabilities(candidate)
+                            ?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true
+                    } ?: candidates.firstOrNull() ?: active
                 }
                 val props = network?.let { cm.getLinkProperties(it) }
                 if (props != null) {
@@ -777,23 +835,20 @@ class MainActivity : FlutterActivity() {
         iface: String,
         result: MethodChannel.Result
     ) {
-        if (!isSafeIpv4(gw) || !safeInterface.matches(iface) ||
-            subnets.any { !isSafeCidr(it.trim()) }
+        val normalized = subnets.map { it.trim() }.filter { it.isNotEmpty() }
+        if (normalized.any { !isSafeCidr(it) } ||
+            (gw.isNotEmpty() && !isSafeIpv4(gw)) ||
+            (iface.isNotEmpty() && !safeInterface.matches(iface))
         ) {
             result.error("argumento_invalido", "Parámetros de verificación inválidos", null)
             return
         }
-        ioScope.launch {
-            val missing = mutableListOf<String>()
-            for (rawSubnet in subnets) {
-                val subnet = rawSubnet.trim()
-                if (subnet.isEmpty()) continue
-                if (!routeExists(subnet, gw, iface)) {
-                    missing.add(subnet)
-                }
-            }
-            withContext(Dispatchers.Main) { result.success(missing) }
+        val active = SplitTunnelState.active
+        val activeSubnets = SplitTunnelState.subnets.map { it.trim() }.toSet()
+        val missing = normalized.filter { subnet ->
+            !active || !activeSubnets.contains(subnet)
         }
+        result.success(missing)
     }
 
     // ============================================================

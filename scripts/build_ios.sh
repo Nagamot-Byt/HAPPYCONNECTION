@@ -13,7 +13,10 @@ cd "$ROOT_DIR"
 
 DIST_DIR="$ROOT_DIR/dist/iOS"
 VERSION="$(sed -n 's/^version:[[:space:]]*//p' pubspec.yaml | cut -d+ -f1)"
-VERSION="${VERSION:-0.1.0}"
+if [ -z "$VERSION" ]; then
+  printf 'ERROR: no se pudo leer el campo version: de pubspec.yaml\n' >&2
+  exit 1
+fi
 MODE="${1:-device}"
 
 log()  { printf '\n\033[1;34m==> %s\033[0m\n' "$*"; }

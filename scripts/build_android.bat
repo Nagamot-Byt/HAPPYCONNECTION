@@ -15,7 +15,10 @@ if errorlevel 1 goto :fail
 set "VERSION="
 for /f "tokens=2 delims=:+" %%V in ('findstr /b "version:" pubspec.yaml') do set "VERSION=%%V"
 if defined VERSION set "VERSION=%VERSION: =%"
-if not defined VERSION set "VERSION=0.1.0"
+if not defined VERSION (
+  echo ERROR: no se pudo leer el campo version: de pubspec.yaml.
+  goto :fail
+)
 
 echo [1/4] Verificando Flutter...
 call flutter --version

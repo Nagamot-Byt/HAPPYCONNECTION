@@ -13,7 +13,10 @@ STAGE_DIR="$ROOT_DIR/build/packaging/linux"
 ICON_DIR="$ROOT_DIR/macos/Runner/Assets.xcassets/AppIcon.appiconset"
 ICON_SRC="$ICON_DIR/app_icon_256.png"
 VERSION="$(sed -n 's/^version:[[:space:]]*//p' pubspec.yaml | cut -d+ -f1)"
-VERSION="${VERSION:-0.1.0}"
+if [ -z "$VERSION" ]; then
+  printf 'ERROR: no se pudo leer el campo version: de pubspec.yaml\n' >&2
+  exit 1
+fi
 
 case "$(uname -m)" in
   x86_64)  FLUTTER_ARCH="x64";   DEB_ARCH="amd64" ;;

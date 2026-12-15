@@ -278,7 +278,7 @@ jobs:
       - name: Build release APK and AAB
         run: |
           VERSION="$(sed -n 's/^version:[[:space:]]*//p' pubspec.yaml | cut -d+ -f1)"
-          VERSION="${VERSION:-0.1.0}"
+          if [ -z "$VERSION" ]; then echo 'No se pudo leer version: de pubspec.yaml' >&2; exit 1; fi
           flutter build apk --release
           flutter build appbundle --release
           mkdir -p dist/Android

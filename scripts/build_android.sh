@@ -70,6 +70,9 @@ else
   printf 'ADVERTENCIA: no se pudo generar el AAB; el APK sí está disponible.\n'
 fi
 
+find "$DIST_DIR" -maxdepth 1 -type f \( -name 'MedLinkConnect_*.apk' -o -name 'MedLinkConnect_*.aab' \) \
+  ! -name "MedLinkConnect_${VERSION}.apk" ! -name "MedLinkConnect_${VERSION}.aab" -print -delete
+
 log "Artefactos generados en dist/Android"
 ls -lh "$DIST_DIR"
 printf '\nInstala el APK en el telefono copiandolo y abriendolo, o con:\n'

@@ -323,6 +323,8 @@ EOF
   chmod 0755 "$DEB_ROOT/DEBIAN/postinst" "$DEB_ROOT/DEBIAN/postrm"
   dpkg-deb --build --root-owner-group "$DEB_ROOT" \
     "$DIST_DIR/medlink-connect_${VERSION}_${DEB_ARCH}.deb" >/dev/null
+  find "$DIST_DIR" -maxdepth 1 -type f -name "medlink-connect_*_${DEB_ARCH}.deb" \
+    ! -name "medlink-connect_${VERSION}_${DEB_ARCH}.deb" -print -delete
 fi
 
 log "Artefactos generados en dist/Linux"

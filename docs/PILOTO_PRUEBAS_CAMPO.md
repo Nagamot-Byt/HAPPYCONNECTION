@@ -19,9 +19,10 @@ aprobar despliegue masivo.
 3. Confirma los requisitos previos del puesto:
    - **Windows**: `mstsc.exe` disponible, usuario con privilegios de
      **Administrador** para instalar rutas estáticas, y adaptador Wi-Fi activo.
-   - **Linux**: `NetworkManager` (`nmcli`) activo, `pkexec` o `sudo` disponible,
-     y bibliotecas `libfreerdp3-3` / `libfreerdp-client3-3` / `libwinpr3-3`
-     (instaladas automáticamente por el `.deb`).
+   - **Linux**: `NetworkManager` (`nmcli`) activo y `pkexec` o `sudo` disponible.
+     El motor RDP embebido (FreeRDP 3) viaja dentro del paquete
+     (`bundle/lib/libfreerdp3.so.3`, `libfreerdp-client3.so.3`, `libwinpr3.so.3`);
+     el `.deb` instala además las dependencias de tiempo de ejecución.
 
 ## 2. Pruebas automatizadas en vivo (opt-in)
 
@@ -61,7 +62,7 @@ flutter test integration_test/live_network_test.dart -d <windows|linux> \
 | L-01 | Instalación vía `.deb` o `.run` (sin `sudo` en `.run`) | Abre desde el menú de aplicaciones y detecta motor embebido disponible | [ ] |
 | L-02 | Escaneo y conexión Wi-Fi (`nmcli`) | Conecta usando `passwd-file` temporal; no quedan credenciales en `ps` ni en disco | [ ] |
 | L-03 | Escalado de privilegios (`pkexec` / `sudo`) y rutas `/32` | Solicita autorización y crea la ruta `/32`; al cancelar el diálogo aborta antes de 30 s sin colgar la UI | [ ] |
-| L-04 | Handshake TLS + TOFU y autenticación NLA/CredSSP | Muestra huella SHA-256 la primera vez; al confiar, conecta al escritorio Windows Server / 10/11 | [ ] |
+| L-04 | Handshake TLS + TOFU y autenticación NLA/CredSSP | Muestra huella SHA-256 la primera vez; al confiar, conecta al escritorio Windows Server / 10/11. Con servidores antiguos (TLS 1.0/1.1), reintenta automáticamente con TLS heredado y conecta sin configuración manual | [ ] |
 | L-05 | Rotación / olvido de certificado | Al cambiar certificado o pulsar **Olvidar certificado**, vuelve a pedir confirmación | [ ] |
 | L-06 | Teclado (`es-ES`), ratón, HiDPI y pantalla completa | Atajos (`Ctrl+C`, `Ctrl+V`, `Alt+Tab`), tildes/`ñ`, `Ctrl+Alt+Del` y barra flotante funcionan; redimensionar ajusta resolución | [ ] |
 | L-07 | Portapapeles y audio ALSA | Copiar/pegar texto bidireccional (`cliprdr`) y reproducción de audio (`rdpsnd` si hay dispositivo ALSA) | [ ] |

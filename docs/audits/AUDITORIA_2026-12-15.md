@@ -1,0 +1,95 @@
+# Auditoría de release Linux y protocolo de pruebas en campo
+
+- **Fecha:** 2026-12-15
+- **Base analizada:** rama con el respaldo automático de TLS heredado en el motor
+  RDP embebido Linux (`linux/runner/rdp_engine.cc`,
+  `linux/runner/rdp_engine_e2e_test.cc`) y los ajustes de empaquetado previos.
+- **Alcance:** verificación nativa de FreeRDP 3, auditoría estática/pruebas del
+  proyecto, evaluación de `docs/PILOTO_PRUEBAS_CAMPO.md` y compilación de los
+  paquetes Linux (`0.2.1`).
+- **Método:** `./scripts/verify_freerdp_build.sh --stress`,
+  `./scripts/audit.sh` y `./scripts/build_linux.sh`.
+
+## 1. Verificación nativa del motor embebido
+
+`./scripts/verify_freerdp_build.sh --stress` terminó con código 0:
+
+- Smoke y stress del motor contra FreeRDP 3.
+- Pruebas E2E de certificado, huella confiable, rotación, `cert:ignore`,
+  cadena de addins (audio/portapapeles) y **`TestLegacyTlsFallback`**.
+- En la prueba heredada, el primer intento contra el servidor TLS 1.0 falla con
+  `ERRCONNECT_TLS_CONNECT_FAILED` y el reintento con TLS heredado conecta
+  correctamente (`ALL E2E CHECKS PASSED`).
+
+## 2. Auditoría del proyecto
+
+`./scripts/audit.sh` terminó sin errores:
+
+- `dart format --set-exit-if-changed`: 59 archivos, 0 cambios.
+- `flutter analyze lib test integration_test`: sin incidencias.
+- `flutter test`: 328 pruebas aprobadas.
+
+## 3. Evaluación del protocolo de campo (`docs/PILOTO_PRUEBAS_CAMPO.md`)
+
+Hallazgos y ajustes:
+
+1. **Requisitos Linux desactualizados:** el protocolo exigía las bibliotecas
+   `libfreerdp3-3` / `libfreerdp-client3-3` / `libwinpr3-3` del sistema, pero el
+   paquete ya embebe FreeRDP 3 en `bundle/lib/`. Se actualizó el apartado 1.
+2. **Caso TLS heredado no cubierto:** L-04 no validaba el reintento automático
+   con TLS 1.0/1.1 usado para servidores hospitalarios antiguos. Se añadió el
+   resultado esperado en L-04.
+3. **Cobertura restante:** las pruebas contra el servidor hospitalario real
+   (handshake, NLA/CredSSP, TOFU, audio ALSA, portapapeles y teclado) siguen
+   siendo manuales y quedan pendientes en la lista de verificación; no pueden
+   automatizarse desde este entorno.
+
+## 4. Compilación y empaquetado Linux
+
+`./scripts/build_linux.sh` compiló `flutter build linux --release` con FreeRDP 3
+temporal y generó en `dist/Linux`:
+
+- `MedLinkConnect_Linux_x64.run` (11 MB)
+- `MedLinkConnect_Linux_x64.tar.gz` (11 MB)
+- `medlink-connect_0.2.1_amd64.deb` (9,0 MB)
+
+Verificaciones de artefactos:
+
+- `readelf`: el binario declara `RUNPATH [$ORIGIN/lib]`.
+- El `.deb` incluye `libfreerdp3.so.3`, `libfreerdp-client3.so.3` y
+  `libwinpr3.so.3` en `/usr/lib/medlink-connect/lib/` y depende de las
+  bibliotecas de tiempo de ejecución necesarias (GnuTLS, FUSE3, Avahi, ALSA,
+  Opus, Kerberos, xkbfile, pixman, OpenSSL).
+- El payload del `.run` contiene las tres bibliotecas embebidas.
+
+## 5. Pruebas de sesión y validez de conexión (15/12/2026)
+
+Se ejecutaron las pruebas de sesión y se recompilaron los paquetes:
+
+- `flutter test test/features/rdp_session test/features/rdp_launcher`:
+  74 pruebas aprobadas (canal nativo, estados, certificado, reconexión,
+  entrada de teclado/ratón, portapapeles y estrés de sesión).
+- `./scripts/verify_freerdp_build.sh --stress`: código 0; smoke, stress
+  (registro concurrente de audio, reconexiones rápidas, tarpit y motores
+  concurrentes) y E2E (`ALL E2E CHECKS PASSED`) con las pruebas de TLS,
+  TOFU, rotación de certificado, `ignore_certificate`, reintento TLS heredado y
+  sesión RDP completa con servidor FreeRDP en proceso. Esta última verifica
+  el handshake MCS/seguridad/activación, el estado `connected` del motor y que
+  el servidor recibe usuario, dominio y contraseña.
+- Guía operativa para repetir la validación contra el servidor real desde la
+  red del hospital: `docs/GUIA_VALIDACION_RDP_HOSPITAL.md`.
+- `./scripts/build_linux.sh`: código 0; se regeneraron los artefactos en
+  `dist/Linux`. Verificado de nuevo `RUNPATH [$ORIGIN/lib]`, resolución de las
+  tres bibliotecas FreeRDP desde `bundle/lib/` y su presencia en `.deb`,
+  `.tar.gz` y `.run`.
+- **Límite de conectividad:** desde este entorno hay salida general a red,
+  pero `serv_ginecologico.huv.gov.co` no resuelve por DNS, por lo que la
+  validez de la conexión solo se verificó contra el servidor RDP/TLS simulado
+  local, no contra el servidor real del hospital.
+
+## 6. Límites
+
+- No se ejecutó el instalador `.deb`/`.run` en un sistema limpio ni se probó la
+  conexión contra el servidor RDP hospitalario real (DNS interno no resuelve
+  fuera de la red del hospital).
+- No se ejecutaron workflows de CI ni se hizo commit/push de los cambios.

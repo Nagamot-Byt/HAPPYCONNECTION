@@ -7,6 +7,9 @@
 // 3. TOFU trusted_fingerprint acceptance across TLS negotiation.
 // 4. Certificate rotation rejection (new fingerprint != trusted_fingerprint).
 // 5. ignore_certificate session-only acceptance.
+// 6. Automatic fallback to legacy TLS for TLS 1.0-only servers.
+// 7. Full RDP session handshake with an in-process FreeRDP server: validates
+//    credentials received by the server and the engine's kConnected state.
 
 #include <arpa/inet.h>
 #include <dlfcn.h>
@@ -25,10 +28,18 @@
 #include <thread>
 #include <vector>
 
+#include <winpr/ssl.h>
+#include <winpr/synch.h>
+
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wdeprecated-declarations"
 #include <freerdp/addin.h>
 #include <freerdp/channels/channels.h>
+#include <freerdp/crypto/certificate.h>
+#include <freerdp/crypto/privatekey.h>
+#include <freerdp/freerdp.h>
+#include <freerdp/listener.h>
+#include <freerdp/peer.h>
 #pragma GCC diagnostic pop
 
 #include "rdp_audio.h"
@@ -50,6 +61,8 @@ struct OpenSslApi {
   using SetFd = int (*)(void*, int);
   using Accept = int (*)(void*);
   using Shutdown = int (*)(void*);
+  using CtxCtrl = int (*)(void*, int, long, void*);
+  using SetCipherList = int (*)(void*, const char*);
 
   void* handle = nullptr;
   Method tls_server_method = nullptr;
@@ -62,6 +75,8 @@ struct OpenSslApi {
   SetFd set_fd = nullptr;
   Accept accept = nullptr;
   Shutdown shutdown = nullptr;
+  CtxCtrl ctx_ctrl = nullptr;
+  SetCipherList set_cipher_list = nullptr;
 
   bool Load() {
     handle = dlopen("libssl.so.3", RTLD_NOW | RTLD_LOCAL);
@@ -77,8 +92,12 @@ struct OpenSslApi {
     set_fd = reinterpret_cast<SetFd>(sym("SSL_set_fd"));
     accept = reinterpret_cast<Accept>(sym("SSL_accept"));
     shutdown = reinterpret_cast<Shutdown>(sym("SSL_shutdown"));
+    ctx_ctrl = reinterpret_cast<CtxCtrl>(sym("SSL_CTX_ctrl"));
+    set_cipher_list =
+        reinterpret_cast<SetCipherList>(sym("SSL_CTX_set_cipher_list"));
     return tls_server_method && ctx_new && ctx_free && use_cert && use_key &&
-           ssl_new && ssl_free && set_fd && accept && shutdown;
+           ssl_new && ssl_free && set_fd && accept && shutdown && ctx_ctrl &&
+           set_cipher_list;
   }
 
   ~OpenSslApi() {
@@ -137,6 +156,210 @@ struct TlsAttemptOutcome {
   bool tls_accepted = false;
 };
 
+struct FullSessionOutcome {
+  medlink::RdpEngine::State terminal_state =
+      medlink::RdpEngine::State::kDisconnected;
+  bool saw_connected = false;
+  bool server_post_connect = false;
+  bool server_activated = false;
+  std::string username;
+  std::string password;
+  std::string domain;
+};
+
+struct FullServerState {
+  std::string cert_path;
+  std::string key_path;
+  std::atomic<bool> stop{false};
+  std::atomic<bool> post_connect{false};
+  std::atomic<bool> activated{false};
+  std::string username;
+  std::string password;
+  std::string domain;
+};
+
+const char* SettingString(rdpSettings* settings, FreeRDP_Settings_Keys_String key) {
+  const char* value = freerdp_settings_get_string(settings, key);
+  return value != nullptr ? value : "";
+}
+
+BOOL OnPeerPostConnect(freerdp_peer* client) {
+  auto* state = static_cast<FullServerState*>(client->ContextExtra);
+  if (state == nullptr) return FALSE;
+  rdpSettings* settings = client->context->settings;
+  state->username = SettingString(settings, FreeRDP_Username);
+  state->password = SettingString(settings, FreeRDP_Password);
+  state->domain = SettingString(settings, FreeRDP_Domain);
+  state->post_connect.store(true);
+  return TRUE;
+}
+
+BOOL OnPeerActivate(freerdp_peer* client) {
+  auto* state = static_cast<FullServerState*>(client->ContextExtra);
+  if (state == nullptr) return FALSE;
+  state->activated.store(true);
+  return TRUE;
+}
+
+// Processes a single RDP client connection through FreeRDP's own server stack
+// (MCS, security exchange, client info, capability activation) until the
+// client disconnects or the test requests shutdown.
+void ServePeer(freerdp_peer* client, FullServerState* state) {
+  client->ContextExtra = state;
+  if (!freerdp_peer_context_new(client)) {
+    freerdp_peer_free(client);
+    return;
+  }
+
+  rdpSettings* settings = client->context->settings;
+  bool ready = settings != nullptr;
+  if (ready) {
+    rdpPrivateKey* key =
+        freerdp_key_new_from_file_enc(state->key_path.c_str(), nullptr);
+    rdpCertificate* cert =
+        freerdp_certificate_new_from_file(state->cert_path.c_str());
+    ready = key != nullptr && cert != nullptr &&
+            freerdp_settings_set_pointer_len(settings, FreeRDP_RdpServerRsaKey,
+                                             key, 1) &&
+            freerdp_settings_set_pointer_len(
+                settings, FreeRDP_RdpServerCertificate, cert, 1) &&
+            freerdp_settings_set_bool(settings, FreeRDP_RdpSecurity, TRUE) &&
+            freerdp_settings_set_bool(settings, FreeRDP_TlsSecurity, TRUE) &&
+            freerdp_settings_set_bool(settings, FreeRDP_NlaSecurity, FALSE) &&
+            freerdp_settings_set_bool(settings, FreeRDP_ExtSecurity, FALSE) &&
+            freerdp_settings_set_uint32(
+                settings, FreeRDP_EncryptionLevel,
+                ENCRYPTION_LEVEL_CLIENT_COMPATIBLE) &&
+            freerdp_settings_set_bool(settings, FreeRDP_SuppressOutput, TRUE) &&
+            freerdp_settings_set_uint32(settings, FreeRDP_ColorDepth, 32);
+  }
+
+  if (ready) {
+    client->PostConnect = OnPeerPostConnect;
+    client->Activate = OnPeerActivate;
+    ready = client->Initialize(client) == TRUE;
+  }
+
+  if (ready) {
+    while (!state->stop.load()) {
+      HANDLE handles[16] = {};
+      const DWORD count = client->GetEventHandles(client, handles, 16);
+      if (count == 0) break;
+      const DWORD status =
+          WaitForMultipleObjects(count, handles, FALSE, 100);
+      if (status == WAIT_TIMEOUT) continue;
+      if (status == WAIT_FAILED) break;
+      if (client->CheckFileDescriptor(client) != TRUE) break;
+    }
+    if (client->Disconnect != nullptr) client->Disconnect(client);
+  }
+
+  freerdp_peer_context_free(client);
+  freerdp_peer_free(client);
+}
+
+BOOL OnPeerAccepted(freerdp_listener* instance, freerdp_peer* client) {
+  auto* state = static_cast<FullServerState*>(instance->info);
+  if (state != nullptr) ServePeer(client, state);
+  return TRUE;
+}
+
+bool RunFullRdpSession(const std::string& cert_path,
+                       const std::string& key_path,
+                       const std::string& trusted_fingerprint,
+                       FullSessionOutcome* outcome) {
+  static const bool ssl_initialized =
+      winpr_InitializeSSL(WINPR_SSL_INIT_DEFAULT) != 0;
+  if (!ssl_initialized) return false;
+
+  int listen_fd = -1;
+  uint16_t port = 0;
+  if (!CreateLoopbackListener(&listen_fd, &port)) return false;
+
+  freerdp_listener* listener = freerdp_listener_new();
+  if (listener == nullptr) {
+    ::close(listen_fd);
+    return false;
+  }
+  FullServerState state;
+  state.cert_path = cert_path;
+  state.key_path = key_path;
+  listener->info = &state;
+  listener->PeerAccepted = OnPeerAccepted;
+  if (!listener->OpenFromSocket(listener, listen_fd)) {
+    listener->Close(listener);
+    freerdp_listener_free(listener);
+    ::close(listen_fd);
+    return false;
+  }
+
+  std::thread server([&]() {
+    while (!state.stop.load()) {
+      HANDLE handles[16] = {};
+      const DWORD count = listener->GetEventHandles(listener, handles, 16);
+      if (count == 0) break;
+      const DWORD status =
+          WaitForMultipleObjects(count, handles, FALSE, 100);
+      if (status == WAIT_TIMEOUT) continue;
+      if (status == WAIT_FAILED) break;
+      if (listener->CheckFileDescriptor(listener) != TRUE) break;
+    }
+  });
+
+  medlink::RdpEngine engine;
+  std::atomic<bool> done{false};
+  engine.SetCallbacks(
+      [&](medlink::RdpEngine::State s, const std::string&) {
+        if (s == medlink::RdpEngine::State::kConnected) {
+          outcome->saw_connected = true;
+        }
+        const bool terminal = s == medlink::RdpEngine::State::kConnected ||
+                              s == medlink::RdpEngine::State::kFailed ||
+                              s == medlink::RdpEngine::State::kDisconnected ||
+                              s == medlink::RdpEngine::State::kCertificate;
+        if (!terminal) return;
+        bool expected = false;
+        if (done.compare_exchange_strong(expected, true)) {
+          outcome->terminal_state = s;
+        }
+      },
+      []() {});
+
+  medlink::RdpEngine::Config config;
+  config.host = kLoopback;
+  config.port = port;
+  config.username = "audit";
+  config.password = "s3creta";
+  config.domain = "HOSPITAL";
+  config.trusted_fingerprint = trusted_fingerprint;
+  if (!engine.Start(config)) {
+    state.stop.store(true);
+    server.join();
+    listener->Close(listener);
+    freerdp_listener_free(listener);
+    return false;
+  }
+
+  const auto deadline =
+      std::chrono::steady_clock::now() + std::chrono::seconds(15);
+  while (!done.load() && std::chrono::steady_clock::now() < deadline) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+  }
+
+  engine.Stop();
+  state.stop.store(true);
+  server.join();
+  listener->Close(listener);
+  freerdp_listener_free(listener);
+
+  outcome->server_post_connect = state.post_connect.load();
+  outcome->server_activated = state.activated.load();
+  outcome->username = state.username;
+  outcome->password = state.password;
+  outcome->domain = state.domain;
+  return done.load();
+}
+
 // Spins up a single-connection X.224 + TLS server presenting `cert_path` /
 // `key_path`, runs RdpEngine with `config` (overriding port), and captures the
 // terminal state and whether SSL_accept succeeded.
@@ -144,9 +367,20 @@ bool RunTlsAttempt(const OpenSslApi& ssl_api,
                    const std::string& cert_path,
                    const std::string& key_path,
                    medlink::RdpEngine::Config config,
-                   TlsAttemptOutcome* outcome) {
+                   TlsAttemptOutcome* outcome, bool legacy_server = false) {
   void* ctx = ssl_api.ctx_new(ssl_api.tls_server_method());
   if (ctx == nullptr) return false;
+  if (legacy_server) {
+    // Restrict the mock server to TLS 1.0 so the engine must fall back from
+    // its default TLS 1.2 minimum to complete the handshake.
+    // SSL_CTRL_SET_MIN_PROTO_VERSION = 123, SSL_CTRL_SET_MAX_PROTO_VERSION = 124
+    if (ssl_api.ctx_ctrl(ctx, 123, 0x0301, nullptr) != 1 ||
+        ssl_api.ctx_ctrl(ctx, 124, 0x0301, nullptr) != 1 ||
+        ssl_api.set_cipher_list(ctx, "ALL:@SECLEVEL=0") != 1) {
+      ssl_api.ctx_free(ctx);
+      return false;
+    }
+  }
   if (ssl_api.use_cert(ctx, cert_path.c_str(), kSslFiletypePem) != 1 ||
       ssl_api.use_key(ctx, key_path.c_str(), kSslFiletypePem) != 1) {
     ssl_api.ctx_free(ctx);
@@ -161,43 +395,49 @@ bool RunTlsAttempt(const OpenSslApi& ssl_api,
   }
 
   std::atomic<bool> tls_accepted{false};
+  const int max_connections = legacy_server ? 2 : 1;
   std::thread server([&]() {
-    fd_set readfds;
-    FD_ZERO(&readfds);
-    FD_SET(listen_fd, &readfds);
-    timeval tv{10, 0};
-    if (::select(listen_fd + 1, &readfds, nullptr, nullptr, &tv) <= 0) {
-      return;
-    }
-    const int client = ::accept(listen_fd, nullptr, nullptr);
-    if (client < 0) return;
+    for (int attempt = 0; attempt < max_connections; ++attempt) {
+      fd_set readfds;
+      FD_ZERO(&readfds);
+      FD_SET(listen_fd, &readfds);
+      timeval tv{10, 0};
+      if (::select(listen_fd + 1, &readfds, nullptr, nullptr, &tv) <= 0) {
+        return;
+      }
+      const int client = ::accept(listen_fd, nullptr, nullptr);
+      if (client < 0) return;
 
-    // Read X.224 Connection Request (TPKT).
-    uint8_t req[512] = {};
-    const ssize_t n = ::recv(client, req, sizeof(req), 0);
-    if (n >= 11 && req[0] == 0x03) {
-      // Send X.224 Connection Confirm selecting PROTOCOL_SSL (0x01).
-      const uint8_t cc_rsp[19] = {
-          0x03, 0x00, 0x00, 0x13,  // TPKT length 19
-          0x0E, 0xD0, 0x00, 0x00,  // X.224 CC
-          0x12, 0x34, 0x00,        // SRC-REF + class 0
-          0x02, 0x00, 0x08, 0x00,  // RDP_NEG_RSP len 8
-          0x01, 0x00, 0x00, 0x00   // PROTOCOL_SSL
-      };
-      const ssize_t sent = ::send(client, cc_rsp, sizeof(cc_rsp), 0);
-      if (sent == sizeof(cc_rsp)) {
-        void* ssl = ssl_api.ssl_new(ctx);
-        if (ssl != nullptr) {
-          ssl_api.set_fd(ssl, client);
-          if (ssl_api.accept(ssl) == 1) {
-            tls_accepted.store(true);
-            ssl_api.shutdown(ssl);
+      // Read X.224 Connection Request (TPKT).
+      uint8_t req[512] = {};
+      const ssize_t n = ::recv(client, req, sizeof(req), 0);
+      if (n >= 11 && req[0] == 0x03) {
+        // Send X.224 Connection Confirm selecting PROTOCOL_SSL (0x01).
+        const uint8_t cc_rsp[19] = {
+            0x03, 0x00, 0x00, 0x13,  // TPKT length 19
+            0x0E, 0xD0, 0x00, 0x00,  // X.224 CC
+            0x12, 0x34, 0x00,        // SRC-REF + class 0
+            0x02, 0x00, 0x08, 0x00,  // RDP_NEG_RSP len 8
+            0x01, 0x00, 0x00, 0x00   // PROTOCOL_SSL
+        };
+        const ssize_t sent = ::send(client, cc_rsp, sizeof(cc_rsp), 0);
+        if (sent == sizeof(cc_rsp)) {
+          void* ssl = ssl_api.ssl_new(ctx);
+          if (ssl != nullptr) {
+            ssl_api.set_fd(ssl, client);
+            if (ssl_api.accept(ssl) == 1) {
+              tls_accepted.store(true);
+              ssl_api.shutdown(ssl);
+              ssl_api.ssl_free(ssl);
+              ::close(client);
+              return;
+            }
+            ssl_api.ssl_free(ssl);
           }
-          ssl_api.ssl_free(ssl);
         }
       }
+      ::close(client);
     }
-    ::close(client);
   });
 
   medlink::RdpEngine engine;
@@ -350,6 +590,45 @@ int main() {
     ok = false;
   } else {
     std::printf("PASS: TestTlsIgnoreCertificate\n");
+  }
+
+  // 5. TLS 1.0-only server -> automatic legacy TLS retry completes handshake.
+  TlsAttemptOutcome legacy_out;
+  medlink::RdpEngine::Config cfg_legacy;
+  cfg_legacy.ignore_certificate = true;
+  if (!RunTlsAttempt(ssl_api, cert_a, key_a, cfg_legacy, &legacy_out,
+                     /*legacy_server=*/true) ||
+      legacy_out.saw_certificate || !legacy_out.tls_accepted) {
+    std::fprintf(stderr,
+                 "FAIL: expected legacy TLS server to pass after retry\n");
+    ok = false;
+  } else {
+    std::printf("PASS: TestLegacyTlsFallback\n");
+  }
+
+  // 6. Full RDP session: server receives credentials and client reaches
+  //    kConnected after completing the FreeRDP connection sequence.
+  FullSessionOutcome session_out;
+  const bool session_done =
+      RunFullRdpSession(cert_a, key_a, unknown_out.fingerprint, &session_out);
+  if (!session_done || !session_out.saw_connected ||
+      session_out.terminal_state != medlink::RdpEngine::State::kConnected ||
+      !session_out.server_post_connect || !session_out.server_activated ||
+      session_out.username != "audit" || session_out.password != "s3creta" ||
+      session_out.domain != "HOSPITAL") {
+    std::fprintf(stderr,
+                 "FAIL: full RDP session (connected=%d post_connect=%d "
+                 "activated=%d user='%s' domain='%s' password='%s')\n",
+                 session_out.saw_connected ? 1 : 0,
+                 session_out.server_post_connect ? 1 : 0,
+                 session_out.server_activated ? 1 : 0,
+                 session_out.username.c_str(), session_out.domain.c_str(),
+                 session_out.password.c_str());
+    ok = false;
+  } else {
+    std::printf(
+        "PASS: TestRdpSessionCredentialsAndConnected (user=%s domain=%s)\n",
+        session_out.username.c_str(), session_out.domain.c_str());
   }
 
   std::filesystem::remove_all(temp_dir);

@@ -467,163 +467,203 @@ void RunEngine(const std::shared_ptr<RdpEngineImpl>& impl) {
 }
 
 void RunEngineInternal(RdpEngineImpl* impl) {
-  freerdp* instance = freerdp_new();
-  if (instance == nullptr) {
-    NotifyState(impl, RdpEngine::State::kFailed,
-                "No se pudo inicializar FreeRDP.");
-    impl->running = false;
-    return;
-  }
-
-  instance->PreConnect = EnginePreConnect;
-  instance->PostConnect = EnginePostConnect;
-  instance->PostDisconnect = EnginePostDisconnect;
-  instance->VerifyCertificateEx = EngineVerifyCertificateEx;
-  instance->VerifyChangedCertificateEx = EngineVerifyChangedCertificateEx;
-  t_certificate = {};
-
-  if (!freerdp_context_new(instance)) {
-    freerdp_free(instance);
-    NotifyState(impl, RdpEngine::State::kFailed,
-                "No se pudo crear el contexto RDP.");
-    impl->running = false;
-    return;
-  }
-
-  {
-    std::lock_guard<std::mutex> lock(impl->instance_mutex);
-    impl->instance = instance;
-  }
-  t_current = impl;
-
-  {
-    std::lock_guard<std::mutex> lock(impl->clipboard_mutex);
-    impl->clipboard_event = CreateEvent(nullptr, TRUE, FALSE, nullptr);
-  }
-  if (instance->context->pubSub != nullptr) {
-    PubSub_SubscribeChannelConnected(instance->context->pubSub,
-                                    OnChannelConnected);
-  }
-
   const RdpEngine::Config& config = impl->config;
-  rdpSettings* settings = instance->context->settings;
-
-  // Clipboard and audio channels share FreeRDP's global addin provider chain,
-  // registered once inside RegisterAudioBackend() so reconnects keep both.
-  medlink::RegisterAudioBackend();
-  instance->LoadChannels = freerdp_client_load_channels;
-  const char* clipboard_channel = CLIPRDR_SVC_CHANNEL_NAME;
-  freerdp_client_add_static_channel(settings, 1, &clipboard_channel);
-  freerdp_settings_set_bool(settings, FreeRDP_RedirectClipboard, TRUE);
-  const char* audio_channel[] = {"rdpsnd", "sys:medlink", "latency:80"};
-  freerdp_client_add_static_channel(settings, 3, audio_channel);
-
-  bool configured = true;
   bool failed = false;
-  configured &= freerdp_settings_set_string(settings, FreeRDP_ServerHostname,
-                                            config.host.c_str());
-  configured &= freerdp_settings_set_uint32(settings, FreeRDP_ServerPort,
-                                            config.port);
-  configured &= freerdp_settings_set_string(settings, FreeRDP_Username,
-                                            config.username.c_str());
-  configured &= freerdp_settings_set_string(settings, FreeRDP_Password,
-                                            config.password.c_str());
-  configured &= freerdp_settings_set_string(settings, FreeRDP_Domain,
-                                            config.domain.c_str());
-  configured &= freerdp_settings_set_uint32(settings, FreeRDP_DesktopWidth,
-                                            config.width);
-  configured &= freerdp_settings_set_uint32(settings, FreeRDP_DesktopHeight,
-                                            config.height);
-  configured &= freerdp_settings_set_uint32(settings, FreeRDP_ColorDepth, 32);
-  configured &= freerdp_settings_set_bool(settings, FreeRDP_IgnoreCertificate,
-                                          config.ignore_certificate ? TRUE : FALSE);
-  configured &= freerdp_settings_set_bool(settings, FreeRDP_NlaSecurity, TRUE);
-  configured &= freerdp_settings_set_bool(settings, FreeRDP_TlsSecurity, TRUE);
-  configured &= freerdp_settings_set_bool(settings, FreeRDP_RdpSecurity, TRUE);
-  configured &= freerdp_settings_set_bool(
-      settings, FreeRDP_NegotiateSecurityLayer, TRUE);
+  // Older hospital servers are often limited to TLS 1.0/1.1 or weak ciphers
+  // and certificates. FreeRDP 3 defaults to TLS 1.2 + security level 2, which
+  // fails the handshake before the certificate callback can run. When that
+  // happens, retry once with legacy TLS settings instead of reporting a
+  // generic TLS error the user cannot act on.
+  bool legacy_tls = false;
 
-  if (!configured) {
-    failed = true;
-    NotifyState(impl, RdpEngine::State::kFailed,
-                "La configuración RDP no es válida.");
-    goto cleanup;
-  }
+  while (true) {
+    bool retry_legacy_tls = false;
+    freerdp* instance = freerdp_new();
+    if (instance == nullptr) {
+      // Keep the last failure visible to the UI instead of replacing it with a
+      // generic disconnected state right after it was reported.
+      impl->running = false;
+      if (!failed) {
+        NotifyState(impl, RdpEngine::State::kFailed,
+                    "No se pudo inicializar FreeRDP.");
+      }
+      return;
+    }
 
-  NotifyState(impl, RdpEngine::State::kConnecting, "");
+    instance->PreConnect = EnginePreConnect;
+    instance->PostConnect = EnginePostConnect;
+    instance->PostDisconnect = EnginePostDisconnect;
+    instance->VerifyCertificateEx = EngineVerifyCertificateEx;
+    instance->VerifyChangedCertificateEx = EngineVerifyChangedCertificateEx;
+    t_certificate = {};
 
-  if (!freerdp_connect(instance)) {
-    failed = true;
-    if (t_certificate.rejected) {
-      // The payload of this state is the fingerprint the user must confirm.
-      NotifyState(impl, RdpEngine::State::kCertificate,
-                  t_certificate.fingerprint);
+    if (!freerdp_context_new(instance)) {
+      freerdp_free(instance);
+      impl->running = false;
+      if (!failed) {
+        NotifyState(impl, RdpEngine::State::kFailed,
+                    "No se pudo crear el contexto RDP.");
+      }
+      return;
+    }
+
+    {
+      std::lock_guard<std::mutex> lock(impl->instance_mutex);
+      impl->instance = instance;
+    }
+    t_current = impl;
+
+    {
+      std::lock_guard<std::mutex> lock(impl->clipboard_mutex);
+      impl->clipboard_event = CreateEvent(nullptr, TRUE, FALSE, nullptr);
+    }
+    if (instance->context->pubSub != nullptr) {
+      PubSub_SubscribeChannelConnected(instance->context->pubSub,
+                                      OnChannelConnected);
+    }
+
+    rdpSettings* settings = instance->context->settings;
+
+    // Clipboard and audio channels share FreeRDP's global addin provider
+    // chain, registered once inside RegisterAudioBackend() so reconnects keep
+    // both.
+    medlink::RegisterAudioBackend();
+    instance->LoadChannels = freerdp_client_load_channels;
+    const char* clipboard_channel = CLIPRDR_SVC_CHANNEL_NAME;
+    freerdp_client_add_static_channel(settings, 1, &clipboard_channel);
+    freerdp_settings_set_bool(settings, FreeRDP_RedirectClipboard, TRUE);
+    const char* audio_channel[] = {"rdpsnd", "sys:medlink", "latency:80"};
+    freerdp_client_add_static_channel(settings, 3, audio_channel);
+
+    bool configured = true;
+    configured &= freerdp_settings_set_string(settings, FreeRDP_ServerHostname,
+                                              config.host.c_str());
+    configured &= freerdp_settings_set_uint32(settings, FreeRDP_ServerPort,
+                                              config.port);
+    configured &= freerdp_settings_set_string(settings, FreeRDP_Username,
+                                              config.username.c_str());
+    configured &= freerdp_settings_set_string(settings, FreeRDP_Password,
+                                              config.password.c_str());
+    configured &= freerdp_settings_set_string(settings, FreeRDP_Domain,
+                                              config.domain.c_str());
+    configured &= freerdp_settings_set_uint32(settings, FreeRDP_DesktopWidth,
+                                              config.width);
+    configured &= freerdp_settings_set_uint32(settings, FreeRDP_DesktopHeight,
+                                              config.height);
+    configured &= freerdp_settings_set_uint32(settings, FreeRDP_ColorDepth, 32);
+    configured &= freerdp_settings_set_bool(
+        settings, FreeRDP_IgnoreCertificate,
+        config.ignore_certificate ? TRUE : FALSE);
+    configured &= freerdp_settings_set_bool(settings, FreeRDP_NlaSecurity, TRUE);
+    configured &= freerdp_settings_set_bool(settings, FreeRDP_TlsSecurity, TRUE);
+    configured &= freerdp_settings_set_bool(settings, FreeRDP_RdpSecurity, TRUE);
+    configured &= freerdp_settings_set_bool(
+        settings, FreeRDP_NegotiateSecurityLayer, TRUE);
+    if (legacy_tls) {
+      configured &= freerdp_settings_set_uint32(
+          settings, FreeRDP_TlsSecLevel, FREERDP_TLS_SECLEVEL_0);
+      // 0x0301 is TLS 1.0, the lowest version FreeRDP accepts.
+      configured &= freerdp_settings_set_uint16(
+          settings, FreeRDP_TLSMinVersion, 0x0301);
+    }
+
+    if (!configured) {
+      failed = true;
+      NotifyState(impl, RdpEngine::State::kFailed,
+                  "La configuración RDP no es válida.");
       goto cleanup;
     }
-    const UINT32 code = freerdp_get_last_error(instance->context);
-    const char* description = freerdp_get_last_error_string(code);
-    NotifyState(impl, RdpEngine::State::kFailed,
-                description != nullptr ? description
-                                       : "No se pudo conectar al servidor RDP.");
-    goto cleanup;
-  }
 
-  NotifyState(impl, RdpEngine::State::kConnected, "");
+    if (!legacy_tls) {
+      NotifyState(impl, RdpEngine::State::kConnecting, "");
+    }
 
-  while (impl->running.load() &&
-         !freerdp_shall_disconnect_context(instance->context)) {
-    HANDLE handles[MAXIMUM_WAIT_OBJECTS] = {nullptr};
-    DWORD count = freerdp_get_event_handles(instance->context, handles,
-                                            MAXIMUM_WAIT_OBJECTS);
-    if (count == 0) {
-      break;
+    if (!freerdp_connect(instance)) {
+      const UINT32 code = freerdp_get_last_error(instance->context);
+      if (t_certificate.rejected) {
+        failed = true;
+        // The payload of this state is the fingerprint the user must confirm.
+        NotifyState(impl, RdpEngine::State::kCertificate,
+                    t_certificate.fingerprint);
+      } else if (!legacy_tls && impl->running.load() &&
+                 code == FREERDP_ERROR_TLS_CONNECT_FAILED) {
+        retry_legacy_tls = true;
+      } else {
+        failed = true;
+        const char* description = freerdp_get_last_error_string(code);
+        NotifyState(impl, RdpEngine::State::kFailed,
+                    description != nullptr
+                        ? description
+                        : "No se pudo conectar al servidor RDP.");
+      }
+      goto cleanup;
     }
-    const DWORD clipboard_index = count;
-    if (impl->clipboard_event != nullptr && count < MAXIMUM_WAIT_OBJECTS) {
-      handles[count++] = static_cast<HANDLE>(impl->clipboard_event);
+
+    NotifyState(impl, RdpEngine::State::kConnected, "");
+
+    while (impl->running.load() &&
+           !freerdp_shall_disconnect_context(instance->context)) {
+      HANDLE handles[MAXIMUM_WAIT_OBJECTS] = {nullptr};
+      DWORD count = freerdp_get_event_handles(instance->context, handles,
+                                              MAXIMUM_WAIT_OBJECTS);
+      if (count == 0) {
+        break;
+      }
+      const DWORD clipboard_index = count;
+      if (impl->clipboard_event != nullptr && count < MAXIMUM_WAIT_OBJECTS) {
+        handles[count++] = static_cast<HANDLE>(impl->clipboard_event);
+      }
+      const DWORD status = WaitForMultipleObjects(count, handles, FALSE, 200);
+      if (status == WAIT_FAILED) {
+        break;
+      }
+      if (impl->clipboard_event != nullptr &&
+          status == WAIT_OBJECT_0 + clipboard_index) {
+        ResetEvent(static_cast<HANDLE>(impl->clipboard_event));
+        AnnounceClipboard(impl);
+        continue;
+      }
+      if (!freerdp_check_event_handles(instance->context)) {
+        break;
+      }
     }
-    const DWORD status = WaitForMultipleObjects(count, handles, FALSE, 200);
-    if (status == WAIT_FAILED) {
-      break;
+
+  cleanup:
+    // Detach impl->instance under instance_mutex before freerdp_disconnect so
+    // concurrent platform-thread input calls cannot touch a tearing-down
+    // context.
+    impl->connected = false;
+    {
+      std::lock_guard<std::mutex> lock(impl->instance_mutex);
+      impl->instance = nullptr;
     }
-    if (impl->clipboard_event != nullptr && status == WAIT_OBJECT_0 + clipboard_index) {
-      ResetEvent(static_cast<HANDLE>(impl->clipboard_event));
-      AnnounceClipboard(impl);
+    freerdp_disconnect(instance);
+    if (instance->context != nullptr && instance->context->pubSub != nullptr) {
+      PubSub_UnsubscribeChannelConnected(instance->context->pubSub,
+                                        OnChannelConnected);
+    }
+    {
+      std::lock_guard<std::mutex> lock(impl->clipboard_mutex);
+      impl->cliprdr_context = nullptr;
+      impl->clipboard_ready = false;
+      if (impl->clipboard_event != nullptr) {
+        CloseHandle(static_cast<HANDLE>(impl->clipboard_event));
+        impl->clipboard_event = nullptr;
+      }
+    }
+    t_current = nullptr;
+    freerdp_context_free(instance);
+    freerdp_free(instance);
+    t_certificate = {};
+
+    if (retry_legacy_tls) {
+      legacy_tls = true;
       continue;
     }
-    if (!freerdp_check_event_handles(instance->context)) {
-      break;
-    }
+    break;
   }
-
-cleanup:
-  // Detach impl->instance under instance_mutex before freerdp_disconnect so
-  // concurrent platform-thread input calls cannot touch a tearing-down context.
-  impl->connected = false;
-  {
-    std::lock_guard<std::mutex> lock(impl->instance_mutex);
-    impl->instance = nullptr;
-  }
-  freerdp_disconnect(instance);
-  if (instance->context != nullptr && instance->context->pubSub != nullptr) {
-    PubSub_UnsubscribeChannelConnected(instance->context->pubSub,
-                                      OnChannelConnected);
-  }
-  {
-    std::lock_guard<std::mutex> lock(impl->clipboard_mutex);
-    impl->cliprdr_context = nullptr;
-    impl->clipboard_ready = false;
-    if (impl->clipboard_event != nullptr) {
-      CloseHandle(static_cast<HANDLE>(impl->clipboard_event));
-      impl->clipboard_event = nullptr;
-    }
-  }
-  t_current = nullptr;
-  freerdp_context_free(instance);
-  freerdp_free(instance);
 
   impl->running = false;
-  t_certificate = {};
   // Keep the last failure visible to the UI instead of replacing it with a
   // generic disconnected state right after it was reported.
   if (!failed) {

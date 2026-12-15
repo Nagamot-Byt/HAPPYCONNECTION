@@ -80,6 +80,66 @@ jobs:
             dist/Linux/README*.txt
           if-no-files-found: error
 
+  deb-smoke:
+    name: Instalación limpia del .deb (sin FreeRDP del sistema)
+    needs: linux
+    runs-on: ubuntu-24.04
+
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: medlink-linux
+          path: pkg
+
+      - name: Exigir un sistema sin FreeRDP
+        run: |
+          if dpkg -l | grep -Eq '^ii[[:space:]]+(freerdp|libfreerdp|libwinpr)'; then
+            echo '::error::El runner ya trae FreeRDP; la prueba no valida las librerías empaquetadas.' >&2
+            exit 1
+          fi
+          if ldconfig -p | grep -Eq 'libfreerdp3|libwinpr3'; then
+            echo '::error::ldconfig encuentra FreeRDP del sistema; la prueba no es válida.' >&2
+            exit 1
+          fi
+          echo 'Sistema sin FreeRDP: OK'
+
+      - name: Instalar el .deb y sus dependencias
+        run: |
+          DEB="$(ls pkg/*.deb | head -n 1)"
+          sudo apt-get update
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y "$DEB"
+
+      - name: Comprobar que las librerías se resuelven desde el paquete
+        run: |
+          BIN=/usr/lib/medlink-connect/medlink_connect
+          test -x "$BIN"
+          if ldd "$BIN" | grep 'not found'; then
+            echo '::error::Faltan librerías compartidas.' >&2
+            exit 1
+          fi
+          ldd "$BIN" | grep -Eq '/usr/lib/medlink-connect/lib/(libfreerdp3|libwinpr3)' \
+            || { echo '::error::FreeRDP no se carga desde el directorio del paquete.' >&2; exit 1; }
+          test "$(ls /usr/lib/medlink-connect/lib/libfreerdp3.so* /usr/lib/medlink-connect/lib/libwinpr3.so* | wc -l)" -ge 2
+          ldd "$BIN" | grep -E 'lib(freerdp3|winpr3)'
+
+      - name: Arrancar la app en modo headless
+        run: |
+          sudo apt-get install -y xvfb
+          BIN=/usr/lib/medlink-connect/medlink_connect
+          timeout 25 xvfb-run -a "$BIN" >app.log 2>&1 &
+          APP_PID=$!
+          sleep 15
+          if kill -0 "$APP_PID" 2>/dev/null; then
+            echo 'La aplicación sigue viva tras 15 s: OK'
+          else
+            wait "$APP_PID" || true
+            echo '::error::La aplicación terminó antes de tiempo.' >&2
+            cat app.log >&2
+            exit 1
+          fi
+          kill "$APP_PID" 2>/dev/null || true
+          grep -iE 'error while loading shared libraries|cannot open shared object' app.log && exit 1 || true
+
   windows:
     runs-on: windows-2022
 

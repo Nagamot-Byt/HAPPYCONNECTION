@@ -4,6 +4,8 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cstdarg>
+#include <cstdio>
 #include <cstring>
 #include <mutex>
 #include <thread>
@@ -459,6 +461,18 @@ DWORD EngineVerifyChangedCertificateEx(
                                    issuer, new_fingerprint, flags);
 }
 
+// Field diagnostics: written to stderr so they can be captured when the app
+// is launched from a terminal, without adding UI or Flutter dependencies.
+void LogDiagnostic(const char* format, ...) {
+  va_list args;
+  va_start(args, format);
+  std::fputs("[medlink-rdp] ", stderr);
+  std::vfprintf(stderr, format, args);
+  std::fputc('\n', stderr);
+  std::fflush(stderr);
+  va_end(args);
+}
+
 void RunEngineInternal(RdpEngineImpl* impl);
 
 void RunEngine(const std::shared_ptr<RdpEngineImpl>& impl) {
@@ -580,17 +594,29 @@ void RunEngineInternal(RdpEngineImpl* impl) {
 
     if (!freerdp_connect(instance)) {
       const UINT32 code = freerdp_get_last_error(instance->context);
+      const char* description = freerdp_get_last_error_string(code);
+      LogDiagnostic(
+          "connect failed: code=%u (%s) cert_rejected=%s legacy_tls=%s "
+          "running=%s",
+          code, description != nullptr ? description : "unknown",
+          t_certificate.rejected ? "true" : "false",
+          legacy_tls ? "true" : "false",
+          impl->running.load() ? "true" : "false");
       if (t_certificate.rejected) {
         failed = true;
+        LogDiagnostic("certificate rejected; waiting for user confirmation");
         // The payload of this state is the fingerprint the user must confirm.
         NotifyState(impl, RdpEngine::State::kCertificate,
                     t_certificate.fingerprint);
       } else if (!legacy_tls && impl->running.load() &&
                  code == FREERDP_ERROR_TLS_CONNECT_FAILED) {
         retry_legacy_tls = true;
+        LogDiagnostic(
+            "TLS handshake failed with default policy; retrying with "
+            "legacy TLS (seclevel=0, min=TLS1.0)");
       } else {
         failed = true;
-        const char* description = freerdp_get_last_error_string(code);
+        LogDiagnostic("session failed permanently; reporting error to UI");
         NotifyState(impl, RdpEngine::State::kFailed,
                     description != nullptr
                         ? description
@@ -599,6 +625,8 @@ void RunEngineInternal(RdpEngineImpl* impl) {
       goto cleanup;
     }
 
+    LogDiagnostic("connected (legacy_tls=%s)",
+                  legacy_tls ? "true" : "false");
     NotifyState(impl, RdpEngine::State::kConnected, "");
 
     while (impl->running.load() &&

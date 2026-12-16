@@ -1,7 +1,12 @@
 package com.medlinkconnect.medlink_connect
 
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
 import android.content.Intent
 import android.net.VpnService
+import android.os.Build
 import android.os.ParcelFileDescriptor
 import java.io.FileInputStream
 import java.io.FileOutputStream
@@ -46,6 +51,9 @@ class SplitTunnelVpnService : VpnService() {
         const val ACTION_STOP = "com.medlinkconnect.vpn.STOP"
         const val EXTRA_SUBNETS = "subnets"
 
+        private const val NOTIFICATION_CHANNEL_ID = "medlink_vpn"
+        private const val NOTIFICATION_ID = 0x5651
+
         private const val MTU = 1500
         private const val TUN_ADDRESS = "10.255.255.1"
         private const val TCP_WINDOW = 65535
@@ -82,9 +90,15 @@ class SplitTunnelVpnService : VpnService() {
         when (intent?.action) {
             ACTION_STOP -> {
                 stopTunnel()
+                stopForegroundSafe()
+                stopSelf()
                 return START_NOT_STICKY
             }
             ACTION_START -> {
+                // Android exige promover a servicio en primer plano cuando se
+                // inició con startForegroundService() y para que el túnel siga
+                // activo mientras el cliente RDP externo queda en primer plano.
+                promoteToForeground()
                 val requested = intent.getStringArrayListExtra(EXTRA_SUBNETS)
                     ?.map { it.trim() }
                     ?.filter { it.isNotEmpty() }
@@ -92,6 +106,8 @@ class SplitTunnelVpnService : VpnService() {
                 if (requested.isEmpty()) {
                     SplitTunnelState.lastError = "No hay subredes para tunelizar."
                     stopTunnel()
+                    stopForegroundSafe()
+                    stopSelf()
                     return START_NOT_STICKY
                 }
                 try {
@@ -100,22 +116,73 @@ class SplitTunnelVpnService : VpnService() {
                     SplitTunnelState.lastError =
                         "No se pudo establecer el túnel: ${t.message}"
                     stopTunnel()
+                    stopForegroundSafe()
+                    stopSelf()
                 }
             }
             else -> {
                 // Reinicio del sistema sin configuración: no hacer nada.
+                stopForegroundSafe()
+                stopSelf()
             }
         }
         return START_STICKY
     }
 
+    private fun promoteToForeground() {
+        val manager = getSystemService(NotificationManager::class.java)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && manager != null) {
+            val channel = NotificationChannel(
+                NOTIFICATION_CHANNEL_ID,
+                "Túnel dividido",
+                NotificationManager.IMPORTANCE_LOW
+            )
+            manager.createNotificationChannel(channel)
+        }
+        val contentIntent = PendingIntent.getActivity(
+            this,
+            0,
+            Intent(this, MainActivity::class.java),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            Notification.Builder(this, NOTIFICATION_CHANNEL_ID)
+        } else {
+            @Suppress("DEPRECATION")
+            Notification.Builder(this)
+        }
+        val icon = applicationInfo.icon.takeIf { it != 0 }
+            ?: android.R.drawable.stat_sys_warning
+        val notification = builder
+            .setContentTitle("MedLink Connect")
+            .setContentText("Túnel dividido activo")
+            .setSmallIcon(icon)
+            .setContentIntent(contentIntent)
+            .setOngoing(true)
+            .setCategory(Notification.CATEGORY_SERVICE)
+            .build()
+        startForeground(NOTIFICATION_ID, notification)
+    }
+
+    private fun stopForegroundSafe() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+            stopForeground(STOP_FOREGROUND_REMOVE)
+        } else {
+            @Suppress("DEPRECATION")
+            stopForeground(true)
+        }
+    }
+
     override fun onRevoke() {
         stopTunnel()
+        stopForegroundSafe()
+        stopSelf()
         super.onRevoke()
     }
 
     override fun onDestroy() {
         stopTunnel()
+        stopForegroundSafe()
         udpPool.shutdownNow()
         super.onDestroy()
     }

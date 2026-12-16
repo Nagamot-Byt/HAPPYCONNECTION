@@ -679,7 +679,11 @@ class MainActivity : FlutterActivity() {
                     ArrayList(subnets)
                 )
             }
-            startService(intent)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                startForegroundService(intent)
+            } else {
+                startService(intent)
+            }
         } catch (t: Throwable) {
             result.error(
                 "error_tunel_dividido",

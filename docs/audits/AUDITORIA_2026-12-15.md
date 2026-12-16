@@ -53,14 +53,16 @@ temporal y generó en `dist/Linux`:
 - `MedLinkConnect_Linux_x64.tar.gz` (11 MB)
 - `medlink-connect_0.2.1_amd64.deb` (9,0 MB)
 
-Recompilación final del 15/12/2026 16:37 con los scripts de build actualizados
-(`caf337b`, `751d245`):
+Recompilación final del 15/12/2026 21:19 con los scripts de build actualizados
+(`caf337b`, `751d245`) y el diagnóstico TLS `[medlink-rdp]` del motor:
 
 | Artefacto | SHA-256 |
 | --- | --- |
-| `MedLinkConnect_Linux_x64.run` | `56e33be3f49c2273ad9a509bc57bca6b2f934f498f8b1ae477c6204ae037b1ac` |
-| `MedLinkConnect_Linux_x64.tar.gz` | `3d67e7d9e03513e5a75d1340505f0de68d1cd5c2bc14678a4b192d48cb39258c` |
-| `medlink-connect_0.2.1_amd64.deb` | `4615da8f57542055cf11fcec52938a8b483230121d0a9d8f6beaf1a6fad8003a` |
+| `MedLinkConnect_Linux_x64.run` | `ad2b7b804463f19ca13d1fb134f5624aed23336c41a89a0a270d1703a8d3bfa3` |
+| `MedLinkConnect_Linux_x64.tar.gz` | `c23e37d26740a10f637a062020d0821fe040a76ff96599c8f6816ce6bce96a9d` |
+| `medlink-connect_0.2.1_amd64.deb` | `7523a2497603ba2052e6cfa45ff85c85ad17407bbd90ad2457de269d3da97163` |
+| `dist/Android/MedLinkConnect_0.2.1.apk` | `f213837dcda24095861c1f8124754c9e3edd50093ce9ad5ebb91e77668ed85d7` |
+| `dist/Android/MedLinkConnect_0.2.1.aab` | `947cecf67121033d2fe9b803868029bb3a650dcd9fa8d4307efc1128ba22408a` |
 
 Verificaciones de artefactos:
 
@@ -118,16 +120,39 @@ Se ejecutaron las pruebas de sesión y se recompilaron los paquetes:
   gateway/interfaz de la red física subyacente.
 - Se corrigieron dos errores de compilación del servicio Kotlin: dos
   `companion object` en la misma clase y `lock.wait()` sobre `Any`.
-- Verificación: `./gradlew :app:compileDebugKotlin` terminó con código 0. No se
-  probó en un dispositivo Android real ni se generó APK.
+- El servicio se promovió a primer plano (`FOREGROUND_SERVICE`,
+  `FOREGROUND_SERVICE_SPECIAL_USE`, `POST_NOTIFICATIONS` y
+  `foregroundServiceType="specialUse"`) con notificación persistente para que
+  el túnel sobreviva mientras el cliente RDP externo está en primer plano.
+- Verificación: `./scripts/build_android.sh` terminó con código 0 y generó
+  `dist/Android/MedLinkConnect_0.2.1.apk` (49,2 MB) y
+  `dist/Android/MedLinkConnect_0.2.1.aab` (23,5 MB); la firma usa la clave de
+  debug porque no existe `android/key.properties`. No se probó en un
+  dispositivo Android real ni se concedió el permiso VPN en emulador.
 
-## 7. Límites
+## 7. Diagnóstico TLS, paquetes y cierre de calidad (15/12/2026)
+
+- El motor escribe en `stderr` líneas `[medlink-rdp]` con el código de error de
+  FreeRDP, el mensaje, si el certificado fue rechazado, si se activó el
+  reintento TLS heredado y el resultado final. La guía de campo
+  (`docs/GUIA_VALIDACION_RDP_HOSPITAL.md`) indica cómo capturarlas con `tee`.
+- `./scripts/verify_freerdp_build.sh --stress` terminó con código 0
+  (`ALL E2E CHECKS PASSED`), con las nuevas líneas de diagnóstico visibles.
+- `./scripts/audit.sh` terminó sin errores: `dart format` 59 archivos sin
+  cambios, `flutter analyze` sin incidencias y 328 pruebas aprobadas.
+- `.deb` extraído con `dpkg-deb -x` en un directorio temporal: `ldd` resolvió
+  las tres bibliotecas FreeRDP desde `usr/lib/medlink-connect/lib/` y no hubo
+  dependencias `not found`; los `Depends` incluyen las alternativas t64.
+
+## 8. Límites
 
 - No se ejecutó el instalador `.deb`/`.run` en una máquina limpia real (solo
-  extracción/instalación del `.run` con `HOME` temporal y verificación con
-  `ldd`), no se abrió la GUI sin servidor X y no se probó la conexión contra el
-  servidor RDP hospitalario real (DNS interno no resuelve fuera de la red del
-  hospital).
-- La integración Android se validó solo por compilación Kotlin; no se probó el
-  consentimiento VPN ni el túnel en un dispositivo/emulador.
-- No se ejecutaron workflows de CI ni se hizo commit/push de los cambios.
+  extracción/instalación del `.run` con `HOME` temporal y del `.deb` con
+  `dpkg-deb -x`, verificadas con `ldd`), no se abrió la GUI sin servidor X y no
+  se probó la conexión contra el servidor RDP hospitalario real (DNS interno no
+  resuelve fuera de la red del hospital).
+- La integración Android se validó por compilación Kotlin y build de APK
+  release; no se probó el consentimiento VPN, la notificación en primer plano
+  ni el túnel en un dispositivo/emulador.
+- No se ejecutaron workflows de CI ni se hizo push; los cambios de esta ronda
+  quedaron en commits locales.

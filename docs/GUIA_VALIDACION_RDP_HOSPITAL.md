@@ -37,6 +37,23 @@ credenciales y llega al estado conectado contra
 
 ## 2. Probar la sesión
 
+0. Abrir MedLink Connect desde una terminal para capturar el diagnóstico del
+   motor (`[medlink-rdp]`):
+
+   ```bash
+   # Instalación con .run
+   ~/.local/share/medlink_connect/medlink_connect 2>&1 | tee ~/medlink-rdp.log
+   # Instalación con .deb
+   /usr/bin/medlink-connect 2>&1 | tee ~/medlink-rdp.log
+   ```
+
+   En el log, `connect failed: code=... cert_rejected=... legacy_tls=...`
+   indica la causa: `cert_rejected=true` es rechazo de certificado, un
+   `code=131085` (`ERRCONNECT_TLS_CONNECT_FAILED`) con `legacy_tls=false` es
+   fallo de negociación TLS y va seguido de `retrying with legacy TLS`; otros
+   códigos corresponden a red/transporte/credenciales. La línea `connected
+   (legacy_tls=...)` confirma el resultado final.
+
 1. Abrir MedLink Connect e iniciar sesión RDP embebida con:
    - Host: `serv_ginecologico.huv.gov.co`
    - Puerto: `3389`

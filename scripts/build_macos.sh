@@ -26,6 +26,33 @@ flutter --version | sed -n '1p'
 log "Habilitando macOS desktop"
 flutter config --enable-macos-desktop >/dev/null
 
+# The embedded RDP engine needs FreeRDP 3 (Homebrew). Set
+# MEDLINK_ALLOW_EXTERNAL_RDP=1 to package an app that only uses the external
+# RDP client when FreeRDP is missing.
+MEDLINK_REQUIRE_FREERDP="${MEDLINK_REQUIRE_FREERDP:-1}"
+if [ "${MEDLINK_ALLOW_EXTERNAL_RDP:-0}" = "1" ]; then
+  MEDLINK_REQUIRE_FREERDP=0
+fi
+
+FREERDP_PREFIX=""
+if [ -n "${MEDLINK_FREERDP_DIR:-}" ] && [ -f "$MEDLINK_FREERDP_DIR/include/freerdp3/freerdp/freerdp.h" ]; then
+  FREERDP_PREFIX="$MEDLINK_FREERDP_DIR"
+elif command -v brew >/dev/null 2>&1; then
+  candidate="$(brew --prefix freerdp 2>/dev/null || true)"
+  if [ -n "$candidate" ] && [ -f "$candidate/include/freerdp3/freerdp/freerdp.h" ]; then
+    FREERDP_PREFIX="$candidate"
+  fi
+fi
+
+if [ -n "$FREERDP_PREFIX" ]; then
+  export MEDLINK_FREERDP_DIR="$FREERDP_PREFIX"
+  log "FreeRDP 3 detectado en $FREERDP_PREFIX: se compilará el cliente RDP embebido"
+elif [ "$MEDLINK_REQUIRE_FREERDP" = "1" ]; then
+  fail "No se encontró FreeRDP 3. Instálalo con: brew install freerdp (o usa MEDLINK_ALLOW_EXTERNAL_RDP=1)."
+else
+  log "Aviso: sin FreeRDP 3; la app usará el cliente RDP externo"
+fi
+
 log "Descargando dependencias"
 flutter pub get
 
@@ -40,6 +67,12 @@ log "Compilando macOS release"
 flutter build macos --release
 
 [ -d "$APP_BUILD" ] || fail "No se generó la aplicación esperada en $APP_BUILD"
+
+if [ -n "$FREERDP_PREFIX" ]; then
+  log "Empaquetando FreeRDP y sus dependencias dentro de la app"
+  [ -x "$SCRIPT_DIR/bundle_macos_freerdp.sh" ] || fail "Falta scripts/bundle_macos_freerdp.sh"
+  "$SCRIPT_DIR/bundle_macos_freerdp.sh" "$APP_BUILD" "$FREERDP_PREFIX"
+fi
 
 log "Preparando DMG"
 rm -rf "$STAGE_DIR"

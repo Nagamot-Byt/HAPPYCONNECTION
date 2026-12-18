@@ -2,6 +2,8 @@ name: Build & Run Apple (macOS + iOS Simulator)
 
 on:
   workflow_dispatch:
+  push:
+    branches: [ 'build/**' ]
 
 jobs:
   macos:
@@ -17,6 +19,9 @@ jobs:
         with:
           flutter-version: '3.27.4'
           channel: 'stable'
+
+      - name: Install FreeRDP (embedded RDP engine)
+        run: brew install freerdp pkgconf
 
       - name: Build macOS DMG
         run: ./scripts/build_macos.sh
@@ -53,7 +58,6 @@ jobs:
           if-no-files-found: error
 
   ios-simulator:
-    if: github.event_name == 'workflow_dispatch'
     runs-on: macos-15
     steps:
       - name: Checkout repo

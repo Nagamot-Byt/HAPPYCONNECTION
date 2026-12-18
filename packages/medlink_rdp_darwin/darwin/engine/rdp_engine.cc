@@ -540,14 +540,18 @@ void RunEngineInternal(RdpEngineImpl* impl) {
 
     // Clipboard and audio channels share FreeRDP's global addin provider
     // chain, registered once inside RegisterAudioBackend() so reconnects keep
-    // both.
+    // both. Apple builds have no audio backend yet (MEDLINK_DISABLE_AUDIO).
+#ifndef MEDLINK_DISABLE_AUDIO
     medlink::RegisterAudioBackend();
+#endif
     instance->LoadChannels = freerdp_client_load_channels;
     const char* clipboard_channel = CLIPRDR_SVC_CHANNEL_NAME;
     freerdp_client_add_static_channel(settings, 1, &clipboard_channel);
     freerdp_settings_set_bool(settings, FreeRDP_RedirectClipboard, TRUE);
+#ifndef MEDLINK_DISABLE_AUDIO
     const char* audio_channel[] = {"rdpsnd", "sys:medlink", "latency:80"};
     freerdp_client_add_static_channel(settings, 3, audio_channel);
+#endif
 
     bool configured = true;
     configured &= freerdp_settings_set_string(settings, FreeRDP_ServerHostname,

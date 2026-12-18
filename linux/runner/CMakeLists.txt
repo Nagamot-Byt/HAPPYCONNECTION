@@ -6,6 +6,8 @@ project(runner LANGUAGES CXX)
 # work.
 #
 # Any new source files that you add to the application should be added here.
+set(MEDLINK_RDP_NATIVE_DIR "${CMAKE_SOURCE_DIR}/../packages/medlink_rdp_darwin/darwin/engine")
+
 add_executable(${BINARY_NAME}
   "main.cc"
   "my_application.cc"
@@ -13,7 +15,7 @@ add_executable(${BINARY_NAME}
   "process_utils.cc"
   "route_manager_plugin.cc"
   "rdp_launcher_plugin.cc"
-  "rdp_engine.cc"
+  "${MEDLINK_RDP_NATIVE_DIR}/rdp_engine.cc"
   "rdp_audio.cc"
   "rdp_session_plugin.cc"
   "network_diagnostics_plugin.cc"
@@ -63,7 +65,8 @@ else()
   message(STATUS "Embedded RDP disabled: freerdp3/winpr3 development packages not found")
 endif()
 
-target_include_directories(${BINARY_NAME} PRIVATE "${CMAKE_SOURCE_DIR}")
+target_include_directories(${BINARY_NAME} PRIVATE "${CMAKE_SOURCE_DIR}"
+  "${MEDLINK_RDP_NATIVE_DIR}")
 
 # Native smoke test for the embedded engine. It only needs a closed local port,
 # so it can run in CI without an RDP server (`ctest --test-dir build/linux/x64/release`).
@@ -73,11 +76,12 @@ if(FREERDP3_FOUND AND WINPR3_FOUND AND FREERDP_CLIENT3_FOUND)
     enable_testing()
     add_executable(rdp_engine_smoke_test
       "rdp_engine_smoke_test.cc"
-      "rdp_engine.cc"
+      "${MEDLINK_RDP_NATIVE_DIR}/rdp_engine.cc"
       "rdp_audio.cc"
     )
     apply_standard_settings(rdp_engine_smoke_test)
-    target_include_directories(rdp_engine_smoke_test PRIVATE "${CMAKE_SOURCE_DIR}")
+    target_include_directories(rdp_engine_smoke_test PRIVATE "${CMAKE_SOURCE_DIR}"
+      "${MEDLINK_RDP_NATIVE_DIR}")
     target_compile_definitions(rdp_engine_smoke_test PRIVATE MEDLINK_HAVE_FREERDP=1)
     target_link_libraries(rdp_engine_smoke_test PRIVATE
       PkgConfig::FREERDP3 PkgConfig::FREERDP_CLIENT3 PkgConfig::WINPR3 pthread
@@ -86,11 +90,12 @@ if(FREERDP3_FOUND AND WINPR3_FOUND AND FREERDP_CLIENT3_FOUND)
 
     add_executable(rdp_engine_stress_test
       "rdp_engine_stress_test.cc"
-      "rdp_engine.cc"
+      "${MEDLINK_RDP_NATIVE_DIR}/rdp_engine.cc"
       "rdp_audio.cc"
     )
     apply_standard_settings(rdp_engine_stress_test)
-    target_include_directories(rdp_engine_stress_test PRIVATE "${CMAKE_SOURCE_DIR}")
+    target_include_directories(rdp_engine_stress_test PRIVATE "${CMAKE_SOURCE_DIR}"
+      "${MEDLINK_RDP_NATIVE_DIR}")
     target_compile_definitions(rdp_engine_stress_test PRIVATE MEDLINK_HAVE_FREERDP=1)
     target_link_libraries(rdp_engine_stress_test PRIVATE
       PkgConfig::FREERDP3 PkgConfig::FREERDP_CLIENT3 PkgConfig::WINPR3 pthread
@@ -99,11 +104,12 @@ if(FREERDP3_FOUND AND WINPR3_FOUND AND FREERDP_CLIENT3_FOUND)
 
     add_executable(rdp_engine_e2e_test
       "rdp_engine_e2e_test.cc"
-      "rdp_engine.cc"
+      "${MEDLINK_RDP_NATIVE_DIR}/rdp_engine.cc"
       "rdp_audio.cc"
     )
     apply_standard_settings(rdp_engine_e2e_test)
-    target_include_directories(rdp_engine_e2e_test PRIVATE "${CMAKE_SOURCE_DIR}")
+    target_include_directories(rdp_engine_e2e_test PRIVATE "${CMAKE_SOURCE_DIR}"
+      "${MEDLINK_RDP_NATIVE_DIR}")
     target_compile_definitions(rdp_engine_e2e_test PRIVATE MEDLINK_HAVE_FREERDP=1)
     target_link_libraries(rdp_engine_e2e_test PRIVATE
       PkgConfig::FREERDP3 PkgConfig::FREERDP_CLIENT3 PkgConfig::WINPR3 pthread

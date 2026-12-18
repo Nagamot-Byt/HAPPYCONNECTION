@@ -39,6 +39,7 @@ for deb in libfreerdp3-3_*.deb libwinpr3-3_*.deb libfreerdp-client3-3_*.deb; do
 done
 
 CXX="${CXX:-g++}"
+ENGINE_DIR="$ROOT_DIR/packages/medlink_rdp_darwin/darwin/engine"
 INCLUDE_FREERDP="$WORK_DIR/root/usr/include/freerdp3"
 INCLUDE_WINPR="$WORK_DIR/root/usr/include/winpr3"
 LIB_DIR="$WORK_DIR/libs/usr/lib/x86_64-linux-gnu"
@@ -47,8 +48,8 @@ echo "==> Compilando rdp_engine.cc + smoke test"
 # -l: usa el nombre versionado: el paquete -dev trae el symlink .so, pero el
 # archivo real está en el paquete de runtime.
 "$CXX" -std=c++17 -O1 -Wall -Wextra -DMEDLINK_HAVE_FREERDP=1 \
-  -I"$INCLUDE_FREERDP" -I"$INCLUDE_WINPR" \
-  "$ROOT_DIR/linux/runner/rdp_engine.cc" \
+  -I"$INCLUDE_FREERDP" -I"$INCLUDE_WINPR" -I"$ENGINE_DIR" \
+  "$ENGINE_DIR/rdp_engine.cc" \
   "$ROOT_DIR/linux/runner/rdp_audio.cc" \
   "$ROOT_DIR/linux/runner/rdp_engine_smoke_test.cc" \
   -o "$WORK_DIR/rdp_engine_smoke" \
@@ -66,8 +67,8 @@ LD_LIBRARY_PATH="$LIB_DIR" timeout 45 "$WORK_DIR/rdp_engine_smoke"
 if [[ "$RUN_STRESS" -eq 1 ]]; then
   echo "==> Compilando rdp_engine_stress_test.cc"
   "$CXX" -std=c++17 -O1 -Wall -Wextra -DMEDLINK_HAVE_FREERDP=1 \
-    -I"$INCLUDE_FREERDP" -I"$INCLUDE_WINPR" \
-    "$ROOT_DIR/linux/runner/rdp_engine.cc" \
+    -I"$INCLUDE_FREERDP" -I"$INCLUDE_WINPR" -I"$ENGINE_DIR" \
+    "$ENGINE_DIR/rdp_engine.cc" \
     "$ROOT_DIR/linux/runner/rdp_audio.cc" \
     "$ROOT_DIR/linux/runner/rdp_engine_stress_test.cc" \
     -o "$WORK_DIR/rdp_engine_stress" \
@@ -79,8 +80,8 @@ if [[ "$RUN_STRESS" -eq 1 ]]; then
 
   echo "==> Compilando rdp_engine_e2e_test.cc"
   "$CXX" -std=c++17 -O1 -Wall -Wextra -DMEDLINK_HAVE_FREERDP=1 \
-    -I"$INCLUDE_FREERDP" -I"$INCLUDE_WINPR" \
-    "$ROOT_DIR/linux/runner/rdp_engine.cc" \
+    -I"$INCLUDE_FREERDP" -I"$INCLUDE_WINPR" -I"$ENGINE_DIR" \
+    "$ENGINE_DIR/rdp_engine.cc" \
     "$ROOT_DIR/linux/runner/rdp_audio.cc" \
     "$ROOT_DIR/linux/runner/rdp_engine_e2e_test.cc" \
     -o "$WORK_DIR/rdp_engine_e2e" \

@@ -18,6 +18,8 @@ dependencies:
   injectable: ^2.4.0
   intl: ^0.19.0
   flutter_secure_storage: ^10.3.4
+  medlink_rdp_darwin:
+    path: packages/medlink_rdp_darwin
 
 dev_dependencies:
   flutter_test:

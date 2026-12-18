@@ -1,6 +1,6 @@
 # MedLink Connect
 
-Aplicación en Flutter para **Windows** y **Linux** que guía la conexión a una red hospitalaria, prepara el **túnel dividido por rutas estáticas** hacia los servidores internos y abre la sesión **RDP** (con `mstsc.exe` en Windows o el cliente **FreeRDP 3 embebido** / cliente externo en Linux).
+Aplicación en Flutter para **Windows**, **Linux**, **macOS** y **iOS** que guía la conexión a una red hospitalaria, prepara el **túnel dividido por rutas estáticas** hacia los servidores internos y abre la sesión **RDP** (con `mstsc.exe` en Windows, el cliente **FreeRDP 3 embebido** en Linux/macOS/iOS o un cliente externo como respaldo).
 
 ## Arquitectura (clave)
 
@@ -11,7 +11,7 @@ MedLink Connect **NO** implementa un túnel VPN completo (WireGuard/OpenVPN). Ut
 3. Resolución del servidor RDP (preset o IP) y alta automática de rutas `/32` (`route add` / `New-NetRoute` / `ip route`) vía el gateway hospitalario, sin pedir subredes al usuario
 4. Verificación de rutas instaladas
 5. Comprobación de alcance TCP:3389 al servidor RDP
-6. Apertura de sesión RDP embebida en Linux (FreeRDP 3) o generación de `.rdp` optimizado y lanzamiento con `mstsc.exe` / cliente externo
+6. Apertura de sesión RDP embebida (FreeRDP 3) en Linux, macOS e iOS; en Windows, generación de `.rdp` optimizado y lanzamiento con `mstsc.exe` (cliente externo como respaldo)
 7. **Rollback automático** si falla o se cancela tras habilitar rutas
 
 **Flujo end-to-end:** `Wi-Fi → Gateway/Interfaz → Rutas /32 → TCP:3389 → Sesión RDP (embebida o mstsc/externo)`
@@ -21,7 +21,7 @@ MedLink Connect **NO** implementa un túnel VPN completo (WireGuard/OpenVPN). Ut
 - **Wi-Fi**: Escaneo, conexión a redes abiertas o con clave, espera a conexión real con gateway/interfaz
 - **Split-tunnel por rutas**: Solo el tráfico al servidor RDP va por la interfaz hospitalaria (rutas `/32` automáticas)
 - **Detección robusta**: Gateway/interfaz vía `GetAdaptersAddresses`, PowerShell `Get-NetRoute`, `route print` o `GetIpForwardTable2` (Windows) y `nmcli`/`ip` (Linux)
-- **RDP optimizado y embebido**: Perfiles `Adaptativo`, `Máxima estabilidad`, `Máxima velocidad` en Windows (`mstsc.exe`); cliente FreeRDP 3 embebido en Linux con portapapeles (`cliprdr`), audio ALSA opcional (`rdpsnd`), verificación TOFU, modo pantalla completa y respaldo a cliente externo
+- **RDP optimizado y embebido**: Perfiles `Adaptativo`, `Máxima estabilidad`, `Máxima velocidad` en Windows (`mstsc.exe`); cliente FreeRDP 3 embebido en Linux, macOS e iOS con portapapeles (`cliprdr`), audio ALSA opcional en Linux (`rdpsnd`), verificación TOFU, modo pantalla completa, diagnóstico automático de red al fallar y ajuste automático de resolución al redimensionar; respaldo a cliente externo
 - **Diagnósticos**: Ping, TCP:3389, verificación de rutas, solucionador automático y cancelación cooperativa (`ConnectionAttempt`)
 - **Seguridad**: Rollback seguro por tracking LUID/prefijo, borrado solo de rutas con next-hop
 
@@ -31,9 +31,9 @@ MedLink Connect **NO** implementa un túnel VPN completo (WireGuard/OpenVPN). Ut
 |---|---|---|
 | **Windows** | Validado / Principal | Requiere **Ejecutar como Administrador** para modificar rutas estáticas; usa `mstsc.exe` |
 | **Linux** | Validado en CI / Piloto | Cliente RDP embebido (FreeRDP 3) + respaldo externo; Wi-Fi vía `nmcli`; rutas con `sudo`/`pkexec` (pendiente validación en hardware hospitalario real) |
-| **macOS** | RDP sobre red existente / split tunnel no soportado | Requiere un helper privilegiado (`SMAppService`) que no forma parte de este release. Guía de compilación en `dist/macOS/` |
+| **macOS** | RDP embebido (FreeRDP 3) / split tunnel no soportado | Requiere `brew install freerdp` para compilar con el motor embebido; sin FreeRDP usa el cliente externo. El split tunnel requiere un helper privilegiado (`SMAppService`) fuera de este release |
 | **Android** | Compilable / Piloto | APK y AAB release verificados con `targetSdk 36` (`minSdk 23`). Wi-Fi nativo no implementado: usar una red ya conectada; las rutas requieren root. RDP se abre con un cliente externo |
-| **iOS** | RDP sobre red existente / split tunnel no soportado | Requiere `NetworkExtension` (`NEPacketTunnelProvider`) y entitlements de Personal VPN, fuera de este release |
+| **iOS** | RDP embebido si se aporta FreeRDP para iOS / split tunnel no soportado | El motor embebido se activa con `MEDLINK_FREERDP_IOS_DIR` apuntando a librerías estáticas de FreeRDP 3 para iOS; sin ellas usa el cliente externo. El split tunnel requiere `NetworkExtension`, fuera de este release |
 
 En Windows la app genera perfiles Wi-Fi WPA2-PSK. En Linux usa NetworkManager (`nmcli`) y requiere que el servicio esté activo y el usuario tenga permiso para gestionar conexiones. Para redes WPA2-Enterprise o WPA3 debe existir un perfil previo en el sistema operativo.
 
@@ -50,8 +50,9 @@ En Windows la app genera perfiles Wi-Fi WPA2-PSK. En Linux usa NetworkManager (`
   (nunca se pasa por línea de comandos ni se persiste en MedLink Connect).
 - El diagnóstico usa como objetivo el host RDP configurado o, si no existe, el
   gateway de la red hospitalaria. No depende de `8.8.8.8` ni de Internet.
-- El submódulo `native/freerdp/` se conserva como referencia; no se importa en
-  la aplicación y no forma parte de los instaladores de escritorio.
+- El submódulo `native/freerdp/` se conserva como referencia y fuente para
+  compilaciones iOS; macOS usa FreeRDP 3 de Homebrew y Linux los paquetes del
+  sistema o temporales del script de compilación.
 - macOS requiere un helper privilegiado para rutas; iOS requiere
   NetworkExtension. Sin ellos, el split tunnel no está soportado en esas
   plataformas.
@@ -90,7 +91,8 @@ Los instaladores oficiales se publican en
 - **Linux**: `dist/Linux/MedLinkConnect_Linux_x64.run` (doble clic), `.deb` o
   `.tar.gz`.
 - **macOS**: `dist/macOS/MedLinkConnect_macOS.dmg` (abrir y arrastrar la app a
-  Aplicaciones).
+  Aplicaciones). El paquete incluye FreeRDP 3 y sus dependencias si se compiló
+  con `brew install freerdp`.
 
 ## Instalación
 
@@ -112,7 +114,10 @@ normales y de administrador en el escritorio y el menú de inicio.
 
 Abre `dist/macOS/MedLinkConnect_macOS.dmg`, arrastra `MedLink Connect.app` a
 Aplicaciones y abre la aplicación. Si Gatekeeper la bloquea la primera vez,
-haz clic derecho sobre la app y elige “Abrir”.
+haz clic derecho sobre la app y elige “Abrir”. Para compilar con el RDP
+embebido instala antes FreeRDP: `brew install freerdp pkgconf`. Para iOS, el
+motor embebido requiere definir `MEDLINK_FREERDP_IOS_DIR`; sin ella la app usa
+el cliente RDP externo.
 
 ## Compilación en 1 clic
 
@@ -129,7 +134,8 @@ artefactos listos en `dist/`:
 | Mobile | `./scripts/build_mobile.sh` | Android + iOS si el host es macOS |
 
 El workflow `.github/workflows/build-desktop.yml` genera y publica los
-artefactos de Linux y Windows en cada tag `v*`.
+artefactos de Linux, Windows, macOS y Android en cada tag `v*`; macOS instala
+FreeRDP 3 con Homebrew para incluir el motor embebido.
 
 Auditoría repetible: `./scripts/audit.sh` (o `scripts\audit.bat`).
 

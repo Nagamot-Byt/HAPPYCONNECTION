@@ -2,6 +2,21 @@
 
 Todas las versiones relevantes de MedLink Connect.
 
+## [Unreleased]
+
+### Añadido
+
+- Motor RDP embebido (FreeRDP 3) para macOS e iOS mediante el plugin local
+  `packages/medlink_rdp_darwin`, con el mismo canal
+  `com.medlinkconnect/rdp_session` que Linux: textura Flutter basada en
+  `CVPixelBuffer`, portapapeles, certificados TOFU, entrada de ratón y
+  teclado y eventos de estado.
+- El diagnóstico automático tras un fallo y el ajuste de resolución al
+  redimensionar se aplican también en macOS/iOS cuando el motor embebido está
+  disponible.
+- Script `scripts/bundle_macos_freerdp.sh` y compilación de macOS con FreeRDP
+  de Homebrew; los workflows de macOS instalan `freerdp`.
+
 ## [0.2.1] - 2026-12-07
 
 ### Añadido

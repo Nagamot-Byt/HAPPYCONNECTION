@@ -21,8 +21,10 @@ COMPATIBILIDAD:
 
 - Aplicación universal para Mac con Intel (x86_64) y Apple Silicon (arm64).
 - Requiere macOS 10.14 o posterior.
-- Para sesiones RDP requiere tener instalado Microsoft Remote Desktop /
-  Windows App en macOS.
+- El paquete incluye el cliente RDP embebido (FreeRDP 3) con diagnóstico
+  automático y ajuste de resolución al redimensionar. Si se compiló sin
+  FreeRDP, las sesiones RDP se abren con Microsoft Remote Desktop / Windows
+  App si está instalado.
 
 NOTAS:
 

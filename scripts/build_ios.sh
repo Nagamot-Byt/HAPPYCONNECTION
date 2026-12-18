@@ -46,6 +46,18 @@ command -v xcodebuild >/dev/null 2>&1 || fail "Xcode no está instalado."
 log "Verificando Flutter"
 flutter --version | sed -n '1p'
 
+# The embedded RDP engine is enabled only when a FreeRDP 3 build for iOS is
+# supplied (headers in include/freerdp3 and include/winpr3, static libraries in
+# lib/). Without it the app still builds and uses the external RDP client.
+if [ -n "${MEDLINK_FREERDP_IOS_DIR:-}" ] && [ -f "$MEDLINK_FREERDP_IOS_DIR/include/freerdp3/freerdp/freerdp.h" ]; then
+  export MEDLINK_FREERDP_IOS_DIR
+  log "FreeRDP iOS detectado en $MEDLINK_FREERDP_IOS_DIR: RDP embebido habilitado"
+elif [ "${MEDLINK_REQUIRE_FREERDP:-0}" = "1" ]; then
+  fail "Falta FreeRDP para iOS. Define MEDLINK_FREERDP_IOS_DIR con cabeceras y librerías estáticas."
+else
+  log "Aviso: sin FreeRDP para iOS; la app usará el cliente RDP externo"
+fi
+
 log "Descargando dependencias"
 flutter pub get
 

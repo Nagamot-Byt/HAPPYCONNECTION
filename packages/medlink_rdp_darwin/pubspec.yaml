@@ -1,0 +1,22 @@
+name: medlink_rdp_darwin
+description: "Embedded FreeRDP 3 session backend for MedLink Connect on macOS and iOS."
+version: 0.2.1
+publish_to: 'none'
+
+environment:
+  sdk: '>=3.6.0 <4.0.0'
+  flutter: '>=3.27.0'
+
+dependencies:
+  flutter:
+    sdk: flutter
+
+flutter:
+  plugin:
+    platforms:
+      ios:
+        pluginClass: MedlinkRdpPlugin
+        sharedDarwinSource: true
+      macos:
+        pluginClass: MedlinkRdpPlugin
+        sharedDarwinSource: true

@@ -1,5 +1,6 @@
 import 'package:flutter/foundation.dart';
 import 'package:flutter_gen/gen_l10n/app_localizations.dart';
+import 'package:medlink_connect/core/wifi_confirmation.dart';
 import 'package:medlink_connect/core/wifi_manager.dart';
 
 typedef WifiFormValues = ({String gateway, String iface});
@@ -122,38 +123,20 @@ class WifiConnectionCoordinator {
   }
 
   Future<WifiConnectionInfo?> waitForTargetConnection(String ssid) async {
-    const maxAttempts = 12;
-    WifiConnectionInfo? lastMatch;
-    var stableAttempts = 0;
-    for (var attempt = 0; attempt < maxAttempts; attempt++) {
-      await Future<void>.delayed(
-        Duration(milliseconds: attempt == 0 ? 900 : 1400),
-      );
-      final info = await syncCurrentInfo(silent: true);
-      if (info == null) continue;
-      if (info.ssid != ssid) {
-        stableAttempts = 0;
-        continue;
-      }
-      lastMatch = info;
-      final hasInterface = info.interfaceName.trim().isNotEmpty;
-      final hasGateway = info.gateway.trim().isNotEmpty;
-      if (!hasInterface || !hasGateway) {
-        if (attempt == 0 || attempt == 3 || attempt == 6 || attempt == 9) {
-          onLog(l10n.logWaitingForWifiDetails(ssid));
+    final confirmation = await waitForWifiAssociation(
+      read: () async {
+        try {
+          return await wifiManager!.getCurrentConnectionInfo();
+        } catch (_) {
+          return null;
         }
-        stableAttempts = 0;
-        continue;
-      }
-      stableAttempts++;
-      if (stableAttempts >= 2) {
-        onLog(l10n.logWifiConfirmed(ssid));
-        return info;
-      }
-    }
-    if (lastMatch != null && lastMatch.ssid == ssid) {
-      return lastMatch;
-    }
-    return null;
+      },
+      ssid: ssid,
+      onWaitingDetails: () => onLog(l10n.logWaitingForWifiDetails(ssid)),
+      onConfirmed: (_) => onLog(l10n.logWifiConfirmed(ssid)),
+    );
+    if (confirmation == null) return null;
+    await syncCurrentInfo(silent: true);
+    return confirmation.info;
   }
 }

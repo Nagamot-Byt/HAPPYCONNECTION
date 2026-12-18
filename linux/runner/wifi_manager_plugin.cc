@@ -174,31 +174,15 @@ std::string read_active_wifi_device() {
   return "";
 }
 
-std::string read_active_ssid(const std::string& device) {
+std::string read_connection_ssid(const std::string& connection) {
+  if (connection.empty()) return "";
   g_autofree gchar* out = nullptr;
   g_autofree gchar* err = nullptr;
   gint exit_code = 0;
 
-  if (!device.empty() &&
-      run_nmcli({"-t", "-f", "GENERAL.CONNECTION", "device", "show", device},
-                &out, &err, &exit_code) &&
-      exit_code == 0) {
-    for (const auto& line : split_lines(out)) {
-      const auto fields = split_terse_line(line);
-      if (fields.size() >= 2) {
-        const std::string conn = trim(fields[1]);
-        if (!conn.empty() && conn != "--") {
-          return conn;
-        }
-      }
-    }
-  }
-  g_clear_pointer(&out, g_free);
-  g_clear_pointer(&err, g_free);
-  exit_code = 0;
-
-  if (!run_nmcli({"-t", "-f", "IN-USE,SSID", "device", "wifi", "list"}, &out,
-                 &err, &exit_code) ||
+  if (!run_nmcli({"-t", "-f", "802-11-wireless.ssid", "connection", "show",
+                  "id", connection},
+                 &out, &err, &exit_code) ||
       exit_code != 0) {
     return "";
   }
@@ -206,11 +190,58 @@ std::string read_active_ssid(const std::string& device) {
   for (const auto& line : split_lines(out)) {
     const auto fields = split_terse_line(line);
     if (fields.size() < 2) continue;
-    if (trim(fields[0]) == "*" && !fields[1].empty()) {
-      return fields[1];
-    }
+    const std::string ssid = fields[1];
+    if (!ssid.empty() && ssid != "--") return ssid;
   }
   return "";
+}
+
+std::string read_active_ssid(const std::string& device) {
+  std::string connection_name;
+  if (!device.empty()) {
+    g_autofree gchar* out = nullptr;
+    g_autofree gchar* err = nullptr;
+    gint exit_code = 0;
+
+    if (run_nmcli(
+            {"-t", "-f", "GENERAL.CONNECTION", "device", "show", device},
+            &out, &err, &exit_code) &&
+        exit_code == 0) {
+      for (const auto& line : split_lines(out)) {
+        const auto fields = split_terse_line(line);
+        if (fields.size() >= 2) {
+          const std::string conn = trim(fields[1]);
+          if (!conn.empty() && conn != "--") {
+            connection_name = conn;
+            break;
+          }
+        }
+      }
+    }
+  }
+
+  // GENERAL.CONNECTION is the profile name, which may differ from the SSID
+  // (for example "univalle automática" or "medlink-<ssid>"). Resolve the
+  // real SSID from the profile before falling back to the active scan.
+  const std::string profile_ssid = read_connection_ssid(connection_name);
+  if (!profile_ssid.empty()) return profile_ssid;
+
+  g_autofree gchar* out = nullptr;
+  g_autofree gchar* err = nullptr;
+  gint exit_code = 0;
+
+  if (run_nmcli({"-t", "-f", "IN-USE,SSID", "device", "wifi", "list"}, &out,
+                &err, &exit_code) &&
+      exit_code == 0) {
+    for (const auto& line : split_lines(out)) {
+      const auto fields = split_terse_line(line);
+      if (fields.size() < 2) continue;
+      if (trim(fields[0]) == "*" && !fields[1].empty()) {
+        return fields[1];
+      }
+    }
+  }
+  return connection_name;
 }
 
 std::string read_gateway(const std::string& device) {

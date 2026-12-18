@@ -12,9 +12,8 @@ class WifiConfirmation {
 
   final WifiConnectionInfo info;
 
-  /// True when two consecutive reads reported the target SSID with gateway
-  /// and interface data. False means the last read matched but the details
-  /// never settled.
+  /// True when two consecutive reads reported the target SSID with interface
+  /// data. False means the last read matched but the details never settled.
   final bool stable;
 }
 
@@ -55,8 +54,10 @@ Future<WifiConfirmation?> waitForWifiAssociation({
 
     if (requireNetworkDetails) {
       final hasInterface = info.interfaceName.trim().isNotEmpty;
-      final hasGateway = info.gateway.trim().isNotEmpty;
-      if (!hasInterface || !hasGateway) {
+      // The gateway can arrive later than the association (DHCP) or be absent
+      // on a network without a default route. Confirm with the interface and
+      // let the caller resolve the gateway from the routing table if needed.
+      if (!hasInterface) {
         if (attemptIndex == 0 ||
             attemptIndex == 3 ||
             attemptIndex == 6 ||

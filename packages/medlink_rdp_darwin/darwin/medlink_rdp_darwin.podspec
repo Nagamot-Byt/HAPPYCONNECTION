@@ -59,10 +59,14 @@ session on macOS and iOS.
     freerdp_lib = File.join(freerdp_prefix, 'lib')
     s.osx.pod_target_xcconfig = base_xcconfig.merge({
       'HEADER_SEARCH_PATHS' => "\"#{freerdp_include}\" \"#{winpr_include}\" $(inherited)",
-      'LIBRARY_SEARCH_PATHS' => "\"#{freerdp_lib}\" $(inherited)",
-      'OTHER_LDFLAGS' => '-lfreerdp3 -lfreerdp-client3 -lwinpr3 $(inherited)',
       'GCC_PREPROCESSOR_DEFINITIONS' => '$(inherited) MEDLINK_DISABLE_AUDIO=1 MEDLINK_HAVE_FREERDP=1',
     })
+    # The pod is a static library, so the FreeRDP link flags must also reach the
+    # Runner app target, which is where the final link happens.
+    s.osx.xcconfig = {
+      'LIBRARY_SEARCH_PATHS' => "\"#{freerdp_lib}\" $(inherited)",
+      'OTHER_LDFLAGS' => '$(inherited) -lfreerdp3 -lfreerdp-client3 -lwinpr3',
+    }
   else
     warn '[medlink_rdp_darwin] FreeRDP 3 was not found (brew install freerdp); macOS builds will use the external RDP client.'
   end
@@ -77,10 +81,12 @@ session on macOS and iOS.
     ios_lib = File.join(ios_prefix, 'lib')
     s.ios.pod_target_xcconfig = base_xcconfig.merge({
       'HEADER_SEARCH_PATHS' => "\"#{ios_include}\" \"#{ios_winpr_include}\" $(inherited)",
-      'LIBRARY_SEARCH_PATHS' => "\"#{ios_lib}\" $(inherited)",
-      'OTHER_LDFLAGS' => '-lfreerdp3 -lfreerdp-client3 -lwinpr3 $(inherited)',
       'GCC_PREPROCESSOR_DEFINITIONS' => '$(inherited) MEDLINK_DISABLE_AUDIO=1 MEDLINK_HAVE_FREERDP=1',
     })
+    s.ios.xcconfig = {
+      'LIBRARY_SEARCH_PATHS' => "\"#{ios_lib}\" $(inherited)",
+      'OTHER_LDFLAGS' => '$(inherited) -lfreerdp3 -lfreerdp-client3 -lwinpr3',
+    }
   else
     warn '[medlink_rdp_darwin] No iOS FreeRDP build (MEDLINK_FREERDP_IOS_DIR); iOS builds will use the external RDP client.'
   end

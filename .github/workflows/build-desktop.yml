@@ -105,9 +105,26 @@ jobs:
 
       - name: Instalar el .deb y sus dependencias
         run: |
-          DEB="$(ls pkg/*.deb | head -n 1)"
-          sudo apt-get update
-          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y "$DEB"
+          set -o pipefail
+          DEB="$(ls "$PWD"/pkg/*.deb | head -n 1)"
+          echo "Instalando $DEB"
+          {
+            sudo apt-get update
+            sudo DEBIAN_FRONTEND=noninteractive apt-get install -y "$DEB"
+          } 2>&1 | tee "$RUNNER_TEMP/deb_install.log"
+
+      - name: Reportar error de instalación del .deb
+        if: failure()
+        run: |
+          python3 - <<'PY'
+          import os
+          p = os.path.join(os.environ.get('RUNNER_TEMP', '/tmp'), 'deb_install.log')
+          text = open(p, encoding='utf-8', errors='replace').read() if os.path.exists(p) else ''
+          lines = [l.rstrip() for l in text.splitlines() if l.strip()]
+          msg = '\n'.join(lines[-30:])[-1400:]
+          msg = msg.replace('%', '%25').replace('\r', '').replace('\n', '%0A')
+          print('::error title=.deb install log tail::' + msg)
+          PY
 
       - name: Comprobar que las librerías se resuelven desde el paquete
         run: |
@@ -163,14 +180,26 @@ jobs:
       - name: Verify Windows artifacts
         shell: pwsh
         run: |
-          if (-not (Test-Path 'dist/Windows/MedLinkConnect-Setup.exe')) { throw 'Missing MedLinkConnect-Setup.exe' }
-          if ((Get-Item 'dist/Windows/MedLinkConnect-Setup.exe').Length -lt 1MB) { throw 'Setup.exe unexpectedly small' }
+          function Fail($msg) {
+            Write-Host "::error title=Verify Windows artifacts::$msg"
+            exit 1
+          }
+          if (-not (Test-Path 'dist/Windows/MedLinkConnect-Setup.exe')) {
+            $files = if (Test-Path 'dist/Windows') { (Get-ChildItem -Recurse 'dist/Windows' | Select-Object -ExpandProperty FullName) -join '; ' } else { '(dist/Windows missing)' }
+            Fail "Missing MedLinkConnect-Setup.exe. dist/Windows contains: $files"
+          }
+          if ((Get-Item 'dist/Windows/MedLinkConnect-Setup.exe').Length -lt 1MB) { Fail 'Setup.exe unexpectedly small' }
+          if (-not (Test-Path 'dist/Windows/MedLinkConnect_Windows_Portable.zip')) { Fail 'Missing MedLinkConnect_Windows_Portable.zip' }
           Add-Type -AssemblyName System.IO.Compression.FileSystem
           $zip = [System.IO.Compression.ZipFile]::OpenRead((Resolve-Path 'dist/Windows/MedLinkConnect_Windows_Portable.zip'))
           try {
-            $entries = $zip.Entries | ForEach-Object { $_.FullName }
-            if (-not ($entries -contains 'bundle/medlink_connect.exe')) { throw 'Missing bundle/medlink_connect.exe in portable zip' }
-            if (-not ($entries -contains 'bundle/flutter_windows.dll')) { throw 'Missing bundle/flutter_windows.dll in portable zip' }
+            $entries = $zip.Entries | ForEach-Object { $_.FullName -replace '\\', '/' }
+            if (-not ($entries -contains 'bundle/medlink_connect.exe')) {
+              Fail ("Missing bundle/medlink_connect.exe in portable zip. Entries: " + (($entries | Select-Object -First 20) -join ', '))
+            }
+            if (-not ($entries -contains 'bundle/flutter_windows.dll')) {
+              Fail ("Missing bundle/flutter_windows.dll in portable zip. Entries: " + (($entries | Select-Object -First 20) -join ', '))
+            }
           } finally {
             $zip.Dispose()
           }
@@ -205,7 +234,22 @@ jobs:
         run: brew install freerdp pkgconf
 
       - name: Build macOS DMG
-        run: ./scripts/build_macos.sh
+        run: |
+          set -o pipefail
+          ./scripts/build_macos.sh 2>&1 | tee "$RUNNER_TEMP/macos_build.log"
+
+      - name: Report macOS build failure
+        if: failure()
+        run: |
+          python3 - <<'PY'
+          import os
+          p = os.path.join(os.environ.get('RUNNER_TEMP', '/tmp'), 'macos_build.log')
+          text = open(p, encoding='utf-8', errors='replace').read() if os.path.exists(p) else ''
+          lines = [l.rstrip() for l in text.splitlines() if l.strip()]
+          msg = '\n'.join(lines[-30:])[-1400:]
+          msg = msg.replace('%', '%25').replace('\r', '').replace('\n', '%0A')
+          print('::error title=macOS build log tail::' + msg)
+          PY
 
       - name: Validate macOS executable
         run: |

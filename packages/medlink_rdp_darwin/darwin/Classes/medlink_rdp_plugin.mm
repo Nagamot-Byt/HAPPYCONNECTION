@@ -14,9 +14,6 @@
 
 #include "../engine/rdp_engine.h"
 
-#if TARGET_OS_OSX
-#import <Cocoa/Cocoa.h>
-#endif
 
 namespace {
 

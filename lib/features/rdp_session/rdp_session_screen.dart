@@ -80,6 +80,13 @@ class _RdpSessionScreenState extends State<RdpSessionScreen> {
   bool _sessionCreationFailed = false;
   Timer? _resizeTimer;
 
+  /// Available RDP view area in physical pixels, reported by the view.
+  Size? _viewportPhysicalSize;
+
+  /// Result of the automatic troubleshooting run after a failed connection.
+  String? _troubleshootHint;
+  bool _troubleshootRunning = false;
+
   /// Remote desktop size, in physical pixels of the target display.
   int _desktopWidth = _fallbackWidth;
   int _desktopHeight = _fallbackHeight;
@@ -175,14 +182,18 @@ class _RdpSessionScreenState extends State<RdpSessionScreen> {
       case RdpSessionState.connected:
         _retryTimer?.cancel();
         _reconnectAttempts = 0;
+        _troubleshootHint = null;
         _startClipboardSync();
       case RdpSessionState.connecting:
         _retryTimer?.cancel();
       case RdpSessionState.disconnected:
         _scheduleReconnect();
       case RdpSessionState.idle:
-      case RdpSessionState.failed:
         break;
+      case RdpSessionState.failed:
+        // Self-integrated troubleshooting: probe the endpoint and explain the
+        // likely cause instead of leaving only a generic error message.
+        unawaited(_runAutoTroubleshoot());
     }
     if (event.state != RdpSessionState.connected) {
       _stopClipboardSync();
@@ -299,18 +310,63 @@ class _RdpSessionScreenState extends State<RdpSessionScreen> {
     }
   }
 
-  /// Sends the connection request sized to the physical display, so the remote
-  /// desktop is not upscaled (and blurred) on HiDPI screens.
+  /// Sends the connection request sized to the physical RDP view area, so the
+  /// remote desktop is drawn 1:1 without blur or nearest-neighbour aliasing.
   ({int width, int height}) _targetDesktopSize() {
+    final reported = _viewportPhysicalSize;
+    if (reported != null && !reported.isEmpty) {
+      return (
+        width: reported.width.round().clamp(640, 3840),
+        height: reported.height.round().clamp(480, 2160),
+      );
+    }
     final view = View.maybeOf(context);
     final ratio = view?.devicePixelRatio ?? 1.0;
-    final size = MediaQuery.maybeSizeOf(context);
+    final media = MediaQuery.maybeOf(context);
+    final size = media?.size;
     if (size == null || size.isEmpty) {
       return (width: _fallbackWidth, height: _fallbackHeight);
     }
+    // Before the first frame the view has not reported its size yet. Subtract
+    // the app bar and status bar so the initial request already matches the
+    // area the desktop will occupy.
+    final chrome =
+        _fullscreen ? 0.0 : kToolbarHeight + (media?.padding.top ?? 0);
+    final availableHeight = (size.height - chrome).clamp(1.0, size.height);
     final width = (size.width * ratio).round().clamp(640, 3840);
-    final height = (size.height * ratio).round().clamp(480, 2160);
+    final height = (availableHeight * ratio).round().clamp(480, 2160);
     return (width: width, height: height);
+  }
+
+  /// Automatic troubleshooting after a failed connection: checks TCP reachability
+  /// to the RDP endpoint and turns the result into an actionable hint.
+  Future<void> _runAutoTroubleshoot() async {
+    if (_troubleshootRunning) return;
+    _troubleshootRunning = true;
+    if (mounted) setState(() => _troubleshootHint = null);
+    final host = widget.request.host;
+    final port = widget.request.port;
+    try {
+      final probe = await _diagnostics
+          .checkTcpPortDetailed(host, port)
+          .timeout(const Duration(seconds: 8));
+      if (!mounted) return;
+      final l10n = AppLocalizations.of(context);
+      if (l10n == null) return;
+      setState(() {
+        _troubleshootHint = probe.succeeded
+            ? l10n.rdpTroubleshootTcpOk(host, port, probe.value ?? 0)
+            : l10n.rdpTroubleshootTcpFail(host, port);
+      });
+    } catch (_) {
+      if (!mounted) return;
+      final l10n = AppLocalizations.of(context);
+      if (l10n == null) return;
+      setState(
+          () => _troubleshootHint = l10n.rdpTroubleshootTcpFail(host, port));
+    } finally {
+      _troubleshootRunning = false;
+    }
   }
 
   Future<RdpSessionHandle?> _createSession() async {
@@ -378,6 +434,7 @@ class _RdpSessionScreenState extends State<RdpSessionScreen> {
   Future<void> _connect() async {
     if (_busy || _state == RdpSessionState.connecting) return;
     _retryTimer?.cancel();
+    _resizeTimer?.cancel();
     final target = _targetDesktopSize();
     _password = _passwordController.text;
     _manualDisconnect = false;
@@ -574,14 +631,23 @@ class _RdpSessionScreenState extends State<RdpSessionScreen> {
   /// significant viewport change reconnects with the new physical size instead
   /// of stretching a lower resolution (which blurs text).
   void _onViewportChanged(Size size) {
+    if (size.isEmpty) return;
+    _viewportPhysicalSize = size;
     if (_state != RdpSessionState.connected || _busy) return;
     final target = _targetDesktopSize();
     final deltaWidth = (target.width - _desktopWidth).abs();
     final deltaHeight = (target.height - _desktopHeight).abs();
-    if (deltaWidth < 160 && deltaHeight < 120) return;
+    if (deltaWidth < 32 && deltaHeight < 32) return;
     _resizeTimer?.cancel();
-    _resizeTimer = Timer(const Duration(milliseconds: 700), () {
+    _resizeTimer = Timer(const Duration(milliseconds: 500), () {
       if (!mounted || _state != RdpSessionState.connected || _busy) return;
+      // A manual reconnect or another resize may already have applied the new
+      // size while this timer was pending.
+      final latest = _targetDesktopSize();
+      if ((latest.width - _desktopWidth).abs() < 32 &&
+          (latest.height - _desktopHeight).abs() < 32) {
+        return;
+      }
       unawaited(_connect());
     });
   }
@@ -665,6 +731,23 @@ class _RdpSessionScreenState extends State<RdpSessionScreen> {
                   overflow: TextOverflow.ellipsis,
                 ),
                 actions: [
+                  if (connected)
+                    Padding(
+                      padding: const EdgeInsets.only(right: 8),
+                      child: Tooltip(
+                        message: l10n.rdpResolutionLabel(
+                          _desktopWidth,
+                          _desktopHeight,
+                        ),
+                        child: Text(
+                          l10n.rdpResolutionLabel(
+                            _desktopWidth,
+                            _desktopHeight,
+                          ),
+                          style: Theme.of(context).textTheme.labelSmall,
+                        ),
+                      ),
+                    ),
                   Padding(
                     padding: const EdgeInsets.symmetric(horizontal: 12),
                     child: Chip(
@@ -805,6 +888,29 @@ class _RdpSessionScreenState extends State<RdpSessionScreen> {
                         ? l10n.rdpSessionCertificateBody
                         : _message!,
                     style: TextStyle(color: theme.colorScheme.error),
+                  ),
+                ],
+                if (_state == RdpSessionState.failed ||
+                    _troubleshootHint != null) ...[
+                  const SizedBox(height: 12),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          _troubleshootRunning
+                              ? l10n.rdpTroubleshootRunning
+                              : (_troubleshootHint ?? ''),
+                          style: theme.textTheme.bodySmall,
+                        ),
+                      ),
+                      TextButton.icon(
+                        onPressed: connecting || _troubleshootRunning
+                            ? null
+                            : _runAutoTroubleshoot,
+                        icon: const Icon(Icons.troubleshoot, size: 18),
+                        label: Text(l10n.rdpTroubleshootButton),
+                      ),
+                    ],
                   ),
                 ],
                 if (_reconnectAttempts > 0 &&

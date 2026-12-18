@@ -25,6 +25,9 @@ class RemoteDesktopView extends StatefulWidget {
   final int textureId;
   final int desktopWidth;
   final int desktopHeight;
+
+  /// Reports the available view area in physical pixels (logical size times
+  /// the device pixel ratio), so the remote desktop can match it 1:1.
   final void Function(Size size)? onViewportSize;
 
   @override
@@ -155,84 +158,98 @@ class _RemoteDesktopViewState extends State<RemoteDesktopView> {
   @override
   Widget build(BuildContext context) {
     final aspectRatio = widget.desktopWidth / widget.desktopHeight;
+    final pixelRatio = View.maybeOf(context)?.devicePixelRatio ?? 1.0;
 
     return ColoredBox(
       color: Colors.black,
-      child: Center(
-        child: AspectRatio(
-          aspectRatio: aspectRatio,
-          child: LayoutBuilder(
-            builder: (context, constraints) {
-              final size = Size(constraints.maxWidth, constraints.maxHeight);
-              final viewport = MediaQuery.maybeSizeOf(context) ?? size;
-              final onViewportSize = widget.onViewportSize;
-              if (onViewportSize != null && viewport != _lastReportedSize) {
-                _lastReportedSize = viewport;
-                WidgetsBinding.instance.addPostFrameCallback((_) {
-                  onViewportSize(size);
-                });
-              }
-              return Listener(
-                onPointerDown: (event) {
-                  widget.focusNode.requestFocus();
-                  final button = _buttonFlag(event.buttons) ?? 0x1000;
-                  _activeButton = button;
-                  _sendMouse(event, size, 0x8000 | button);
+      child: LayoutBuilder(
+        builder: (context, availableConstraints) {
+          // The available area excludes the app bar and any system insets.
+          // Sizing the remote desktop to this area avoids non-integer
+          // downscaling, which is what made text look jagged and distorted.
+          final available = Size(
+            availableConstraints.maxWidth * pixelRatio,
+            availableConstraints.maxHeight * pixelRatio,
+          );
+          final onViewportSize = widget.onViewportSize;
+          if (onViewportSize != null &&
+              !available.isEmpty &&
+              available != _lastReportedSize) {
+            _lastReportedSize = available;
+            WidgetsBinding.instance.addPostFrameCallback((_) {
+              onViewportSize(available);
+            });
+          }
+          return Center(
+            child: AspectRatio(
+              aspectRatio: aspectRatio,
+              child: LayoutBuilder(
+                builder: (context, constraints) {
+                  final size =
+                      Size(constraints.maxWidth, constraints.maxHeight);
+                  return Listener(
+                    onPointerDown: (event) {
+                      widget.focusNode.requestFocus();
+                      final button = _buttonFlag(event.buttons) ?? 0x1000;
+                      _activeButton = button;
+                      _sendMouse(event, size, 0x8000 | button);
+                    },
+                    onPointerHover: (event) {
+                      _sendMouse(event, size, 0x0800);
+                    },
+                    onPointerMove: (event) {
+                      final flags =
+                          _activeButton != 0 ? 0x0800 | _activeButton : 0x0800;
+                      _sendMouse(event, size, flags);
+                    },
+                    onPointerUp: (event) {
+                      _sendMouse(event, size,
+                          _activeButton != 0 ? _activeButton : 0x1000);
+                      _activeButton = 0;
+                    },
+                    onPointerCancel: (event) {
+                      if (_activeButton != 0) {
+                        _sendMouse(event, size, _activeButton);
+                        _activeButton = 0;
+                      }
+                    },
+                    onPointerSignal: (event) {
+                      if (event is PointerScrollEvent) {
+                        final scrollingUp = event.scrollDelta.dy < 0;
+                        // 9-bit signed wheel delta in RDP TS_POINTER_EVENT:
+                        // +120 = 0x0078, -120 = 0x0188 (PTR_FLAGS_WHEEL_NEGATIVE | (-120 & 0xFF)).
+                        final rotation =
+                            scrollingUp ? 120 : (0x0100 | ((-120) & 0xFF));
+                        unawaited(widget.session.sendMouse(
+                          sessionId: widget.sessionId,
+                          flags: 0x0200 | rotation,
+                          x: _lastX,
+                          y: _lastY,
+                        ));
+                      }
+                    },
+                    child: Focus(
+                      focusNode: widget.focusNode,
+                      autofocus: true,
+                      onFocusChange: (hasFocus) {
+                        if (!hasFocus) {
+                          _releasePressedKeys();
+                        }
+                      },
+                      onKeyEvent: _onKeyEvent,
+                      // Bilinear filtering keeps text crisp at 1:1 and smooths any
+                      // residual scaling (for example while the window resizes).
+                      child: Texture(
+                        textureId: widget.textureId,
+                        filterQuality: FilterQuality.medium,
+                      ),
+                    ),
+                  );
                 },
-                onPointerHover: (event) {
-                  _sendMouse(event, size, 0x0800);
-                },
-                onPointerMove: (event) {
-                  final flags =
-                      _activeButton != 0 ? 0x0800 | _activeButton : 0x0800;
-                  _sendMouse(event, size, flags);
-                },
-                onPointerUp: (event) {
-                  _sendMouse(
-                      event, size, _activeButton != 0 ? _activeButton : 0x1000);
-                  _activeButton = 0;
-                },
-                onPointerCancel: (event) {
-                  if (_activeButton != 0) {
-                    _sendMouse(event, size, _activeButton);
-                    _activeButton = 0;
-                  }
-                },
-                onPointerSignal: (event) {
-                  if (event is PointerScrollEvent) {
-                    final scrollingUp = event.scrollDelta.dy < 0;
-                    // 9-bit signed wheel delta in RDP TS_POINTER_EVENT:
-                    // +120 = 0x0078, -120 = 0x0188 (PTR_FLAGS_WHEEL_NEGATIVE | (-120 & 0xFF)).
-                    final rotation =
-                        scrollingUp ? 120 : (0x0100 | ((-120) & 0xFF));
-                    unawaited(widget.session.sendMouse(
-                      sessionId: widget.sessionId,
-                      flags: 0x0200 | rotation,
-                      x: _lastX,
-                      y: _lastY,
-                    ));
-                  }
-                },
-                child: Focus(
-                  focusNode: widget.focusNode,
-                  autofocus: true,
-                  onFocusChange: (hasFocus) {
-                    if (!hasFocus) {
-                      _releasePressedKeys();
-                    }
-                  },
-                  onKeyEvent: _onKeyEvent,
-                  // The remote desktop is requested at the physical resolution
-                  // of the window, so nearest-neighbour keeps text crisp.
-                  child: Texture(
-                    textureId: widget.textureId,
-                    filterQuality: FilterQuality.none,
-                  ),
-                ),
-              );
-            },
-          ),
-        ),
+              ),
+            ),
+          );
+        },
       ),
     );
   }

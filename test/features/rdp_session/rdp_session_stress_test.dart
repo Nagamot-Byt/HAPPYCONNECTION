@@ -253,8 +253,6 @@ void main() {
     testWidgets('debounces rapid viewport resizes into a single reconnect',
         (tester) async {
       final session = _StressRdpSession();
-      final dpr = tester.view.devicePixelRatio;
-      addTearDown(tester.view.resetPhysicalSize);
       await pumpSessionScreen(tester, session,
           surfaceSize: const Size(800, 600));
 
@@ -262,14 +260,18 @@ void main() {
       await tester.pumpAndSettle();
       expect(session.connectCount, 1);
 
-      // Simulate 10 rapid window drag-resize frames across >160px threshold.
+      // Simulate 10 rapid window drag-resize frames. Changing the surface size
+      // rebuilds the layout, which is how a real window resize reaches the
+      // remote view's LayoutBuilder (changing physicalSize alone does not
+      // relayout while a fixed test surface size is pinned).
       for (var step = 1; step <= 10; step++) {
-        tester.view.physicalSize =
-            Size((800 + step * 30.0) * dpr, (600 + step * 20.0) * dpr);
+        await tester.binding.setSurfaceSize(
+          Size(800 + step * 30.0, 600 + step * 20.0),
+        );
         await tester.pump(const Duration(milliseconds: 50));
       }
 
-      // Let the 700ms debounce timer fire once.
+      // Let the 500ms debounce timer fire once.
       await tester.pump(const Duration(milliseconds: 800));
       await tester.pumpAndSettle();
 

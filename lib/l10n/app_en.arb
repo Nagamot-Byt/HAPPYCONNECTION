@@ -452,6 +452,30 @@
   "rdpSessionForgetCertificate": "Forget trusted certificate",
   "rdpSessionOpenExternal": "Open with external client",
   "rdpSessionExternalUnavailable": "No external RDP client is available on this computer.",
+  "rdpTroubleshootButton": "Diagnose connection",
+  "rdpTroubleshootRunning": "Checking the connection to the server…",
+  "rdpTroubleshootTcpOk": "Port {port} on {host} responds in {ms} ms. The network reaches the server: check the user name, password, domain or certificate.",
+  "@rdpTroubleshootTcpOk": {
+    "placeholders": {
+      "host": {"type": "String"},
+      "port": {"type": "int"},
+      "ms": {"type": "int"}
+    }
+  },
+  "rdpTroubleshootTcpFail": "No TCP response from {host}:{port}. Check the Wi-Fi, the /32 routes and that the server is on.",
+  "@rdpTroubleshootTcpFail": {
+    "placeholders": {
+      "host": {"type": "String"},
+      "port": {"type": "int"}
+    }
+  },
+  "rdpResolutionLabel": "{width} × {height}",
+  "@rdpResolutionLabel": {
+    "placeholders": {
+      "width": {"type": "int"},
+      "height": {"type": "int"}
+    }
+  },
   "logNoServerRespondedAny": "No catalog server responded; the current server was kept.",
   "logDiagnosisCached": "Recent diagnosis reused: {label}.",
   "@logDiagnosisCached": {

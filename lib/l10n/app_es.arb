@@ -865,6 +865,30 @@
   "rdpSessionForgetCertificate": "Olvidar certificado de confianza",
   "rdpSessionOpenExternal": "Abrir con cliente externo",
   "rdpSessionExternalUnavailable": "No hay un cliente RDP externo disponible en este equipo.",
+  "rdpTroubleshootButton": "Diagnosticar conexión",
+  "rdpTroubleshootRunning": "Comprobando la conexión con el servidor…",
+  "rdpTroubleshootTcpOk": "El puerto {port} de {host} responde en {ms} ms. La red llega al servidor: revisa usuario, contraseña, dominio o el certificado.",
+  "@rdpTroubleshootTcpOk": {
+    "placeholders": {
+      "host": {"type": "String"},
+      "port": {"type": "int"},
+      "ms": {"type": "int"}
+    }
+  },
+  "rdpTroubleshootTcpFail": "No hay respuesta TCP en {host}:{port}. Revisa la Wi-Fi, las rutas /32 y que el servidor esté encendido.",
+  "@rdpTroubleshootTcpFail": {
+    "placeholders": {
+      "host": {"type": "String"},
+      "port": {"type": "int"}
+    }
+  },
+  "rdpResolutionLabel": "{width} × {height}",
+  "@rdpResolutionLabel": {
+    "placeholders": {
+      "width": {"type": "int"},
+      "height": {"type": "int"}
+    }
+  },
   "logNoServerRespondedAny": "Ningún servidor del catálogo respondió; se conserva el servidor actual.",
   "logDiagnosisCached": "Diagnóstico reciente reutilizado: {label}.",
   "@logDiagnosisCached": {

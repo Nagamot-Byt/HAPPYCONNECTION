@@ -217,10 +217,10 @@ void main() {
     expect(session.lastPassword, 'secreto');
     expect(session.lastIgnoreCertificate, isTrue);
     expect(session.lastTrustedFingerprint, '');
-    // The test surface is 800x600 at device pixel ratio 3, so the remote
-    // desktop is requested at the physical resolution of the window.
+    // The test surface is 800x600 at device pixel ratio 3. The RDP view sits
+    // below the 56 px app bar, so the remote desktop matches that area 1:1.
     expect(session.lastWidth, 2400);
-    expect(session.lastHeight, 1800);
+    expect(session.lastHeight, (600 - kToolbarHeight) * 3);
     expect(find.byType(Texture), findsOneWidget);
     expect(find.text('Conectado'), findsOneWidget);
   });

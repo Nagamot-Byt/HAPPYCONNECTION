@@ -31,16 +31,19 @@ session on macOS and iOS.
   s.ios.dependency 'Flutter'
   s.osx.dependency 'FlutterMacOS'
 
-  base_xcconfig = {
+  # Note: do not set CLANG_CXX_LIBRARY here. Xcode already defaults to libc++,
+  # and a root + per-platform copy makes CocoaPods emit "libc++ libc++".
+  s.pod_target_xcconfig = {
     'DEFINES_MODULE' => 'YES',
     'CLANG_CXX_LANGUAGE_STANDARD' => 'c++17',
-    'CLANG_CXX_LIBRARY' => 'libc++',
+  }
+  ios_xcconfig = {
+    'EXCLUDED_ARCHS[sdk=iphonesimulator*]' => 'i386',
     'GCC_PREPROCESSOR_DEFINITIONS' => '$(inherited) MEDLINK_DISABLE_AUDIO=1',
   }
-  s.pod_target_xcconfig = base_xcconfig
-  s.ios.pod_target_xcconfig = base_xcconfig.merge({
-    'EXCLUDED_ARCHS[sdk=iphonesimulator*]' => 'i386',
-  })
+  osx_xcconfig = {
+    'GCC_PREPROCESSOR_DEFINITIONS' => '$(inherited) MEDLINK_DISABLE_AUDIO=1',
+  }
 
   # --- macOS: FreeRDP 3 from Homebrew ---------------------------------------
   freerdp_prefix = begin
@@ -57,7 +60,7 @@ session on macOS and iOS.
     freerdp_include = File.join(freerdp_prefix, 'include', 'freerdp3')
     winpr_include = File.join(freerdp_prefix, 'include', 'winpr3')
     freerdp_lib = File.join(freerdp_prefix, 'lib')
-    s.osx.pod_target_xcconfig = base_xcconfig.merge({
+    osx_xcconfig = osx_xcconfig.merge({
       'HEADER_SEARCH_PATHS' => "\"#{freerdp_include}\" \"#{winpr_include}\" $(inherited)",
       'GCC_PREPROCESSOR_DEFINITIONS' => '$(inherited) MEDLINK_DISABLE_AUDIO=1 MEDLINK_HAVE_FREERDP=1',
     })
@@ -79,7 +82,7 @@ session on macOS and iOS.
     ios_include = File.join(ios_prefix, 'include', 'freerdp3')
     ios_winpr_include = File.join(ios_prefix, 'include', 'winpr3')
     ios_lib = File.join(ios_prefix, 'lib')
-    s.ios.pod_target_xcconfig = base_xcconfig.merge({
+    ios_xcconfig = ios_xcconfig.merge({
       'HEADER_SEARCH_PATHS' => "\"#{ios_include}\" \"#{ios_winpr_include}\" $(inherited)",
       'GCC_PREPROCESSOR_DEFINITIONS' => '$(inherited) MEDLINK_DISABLE_AUDIO=1 MEDLINK_HAVE_FREERDP=1',
     })
@@ -90,4 +93,7 @@ session on macOS and iOS.
   else
     warn '[medlink_rdp_darwin] No iOS FreeRDP build (MEDLINK_FREERDP_IOS_DIR); iOS builds will use the external RDP client.'
   end
+
+  s.ios.pod_target_xcconfig = ios_xcconfig
+  s.osx.pod_target_xcconfig = osx_xcconfig
 end

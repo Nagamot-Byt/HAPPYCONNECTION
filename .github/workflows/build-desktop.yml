@@ -130,8 +130,9 @@ jobs:
         run: |
           BIN=/usr/lib/medlink-connect/medlink_connect
           test -x "$BIN"
-          if ldd "$BIN" | grep 'not found'; then
-            echo '::error::Faltan librerías compartidas.' >&2
+          MISSING="$(ldd "$BIN" | grep 'not found' || true)"
+          if [ -n "$MISSING" ]; then
+            echo "::error title=Librerías compartidas faltantes::$MISSING" >&2
             exit 1
           fi
           ldd "$BIN" | grep -Eq '/usr/lib/medlink-connect/lib/(libfreerdp3|libwinpr3)' \

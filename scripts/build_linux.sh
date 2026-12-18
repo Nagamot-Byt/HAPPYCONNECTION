@@ -185,7 +185,7 @@ if ldd "$BUNDLE_SRC/$BIN_NAME" 2>/dev/null | grep -qE 'libfreerdp3|libfreerdp-cl
   # system FreeRDP client. Its shared objects still need these runtime
   # libraries, and none of them is guaranteed by the GTK/libsecret line.
   # Alternatives cover the Ubuntu 24.04 time_t (t64) rename.
-  EMBEDDED_RDP_DEPS=", libgnutls30t64 | libgnutls30, libfuse3-3, libavahi-client3, libasound2t64 | libasound2, libopus0, libkrb5-3, libxkbfile1, libpixman-1-0, libssl3t64 | libssl3, libjson-c5, libpulse0, libsndfile1, libmpg123-0t64 | libmpg123-0, libmp3lame0, libogg0, libflac12t64 | libflac12 | libflac8, libcups2t64 | libcups2"
+  EMBEDDED_RDP_DEPS=", libgnutls30t64 | libgnutls30, libfuse3-3, libavahi-client3, libasound2t64 | libasound2, libopus0, libkrb5-3, libxkbfile1, libpixman-1-0, libssl3t64 | libssl3, libjson-c5, libpulse0, libsndfile1, libmpg123-0t64 | libmpg123-0, libmp3lame0, libogg0, libflac12t64 | libflac12 | libflac8, libcups2t64 | libcups2, libusb-1.0-0t64 | libusb-1.0-0"
   log "FreeRDP embebido en el paquete: bundle/lib/libfreerdp3.so.3, libfreerdp-client3.so.3, libwinpr3.so.3"
 fi
 if [ -f "$ICON_SRC" ]; then
